@@ -352,6 +352,8 @@ func (app *App) executeRender(ctx context.Context, r *http.Request, form renderF
 			case errors.As(targetErr, &parseError):
 				// no tracing is needed as deferred log will have the error details
 				return fail(http.StatusBadRequest, targetErr.Error(), zap.InfoLevel)
+			case errors.Is(targetErr, context.Canceled):
+				return fail(499, targetErr.Error(), zap.WarnLevel)
 			case errors.Is(targetErr, context.DeadlineExceeded):
 				// no tracing is needed as deferred log will have the error details
 				return fail(http.StatusUnprocessableEntity, "request too complex", zap.ErrorLevel)

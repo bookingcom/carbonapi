@@ -28,6 +28,8 @@ type GroupedRenderReply struct {
 // repeated queries use the same backend response-cache keys.
 func RendersGrouped(ctx context.Context, choices [][]Backend, requests []types.RenderRequest,
 	mismatch cfg.RenderReplicaMismatchConfig, lg *zap.Logger) []GroupedRenderReply {
+	ctx, cancel := renderAttemptContext(ctx)
+	defer cancel()
 	type group struct {
 		backend Backend
 		calls   []renderDispatch

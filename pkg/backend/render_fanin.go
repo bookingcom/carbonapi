@@ -122,7 +122,7 @@ func renderGroupErrors(groups []renderGroup) []error {
 		unavailableNotFound := !notFound && clusterNotFound(groups, gi)
 		for _, err := range g.errs {
 			switch {
-			case notFound, unavailableNotFound && replicaUnavailable(err):
+			case notFound, unavailableNotFound && ReplicaUnavailable(err):
 				err = types.ErrMetricsNotFound
 			default:
 				if u, ok := err.(unreachableError); ok {
@@ -135,11 +135,11 @@ func renderGroupErrors(groups []renderGroup) []error {
 	return errs
 }
 
-// replicaUnavailable identifies availability failures that a definitive
+// ReplicaUnavailable identifies availability failures that a definitive
 // not-found from every other replica group of this cluster can cover. Keep
 // decoding failures and arbitrary server errors visible: they can indicate
 // corruption rather than a replica temporarily unable to serve the request.
-func replicaUnavailable(err error) bool {
+func ReplicaUnavailable(err error) bool {
 	if connectFailure(err) || errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}

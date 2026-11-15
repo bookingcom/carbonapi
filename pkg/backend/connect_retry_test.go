@@ -153,8 +153,11 @@ func TestConnectRetryRespectsDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
 	_, _, errs := Renders(ctx, []Backend{b}, types.NewRenderRequest([]string{"m"}, 1, 4), cfg.RenderReplicaMismatchConfig{}, zap.NewNop())
-	if len(errs) != 1 || !errors.Is(errs[0], syscall.ECONNREFUSED) {
-		t.Fatalf("errs %v, want the refusal", errs)
+	// A retry dispatched just before the backend budget expires can finish
+	// with that child deadline instead of the earlier connection refusal.
+	// In either case the caller must retain time to evaluate the result.
+	if len(errs) != 1 || (!errors.Is(errs[0], syscall.ECONNREFUSED) && !errors.Is(errs[0], context.DeadlineExceeded)) {
+		t.Fatalf("errs %v, want a refusal or backend deadline", errs)
 	}
 	if ctx.Err() != nil {
 		t.Fatal("retries ran past the request deadline")

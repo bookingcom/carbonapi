@@ -40,6 +40,7 @@ func sendGroupedRenderRequests(app *App, ctx context.Context, paths []string, fr
 		choices[i] = filtered
 	}
 	replies := backend.RendersGrouped(ctx, choices, requests, app.ZipperConfig.RenderReplicaMismatchConfig, lg)
+	recoverRoutedRenders(ctx, app.Backends, choices, requests, replies, app.ZipperConfig.RenderReplicaMismatchConfig, lg)
 	for i, reply := range replies {
 		app.ms.UpstreamDuration.WithLabelValues("render").Observe(time.Since(started).Seconds())
 		if responses[i].error != nil {

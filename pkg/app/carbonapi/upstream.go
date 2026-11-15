@@ -74,6 +74,9 @@ func Render(cache *expirecache.Cache, TLDPrefixes []tldcache.TopLevelDomainPrefi
 		ms.PathCacheFilteredRequests.Inc()
 	}
 	metrics, stats, errs := backend.Renders(ctx, bs, request, mismatchConfig, lg)
+	replies := []backend.GroupedRenderReply{{Metrics: metrics, Stats: stats, Errors: errs}}
+	recoverRoutedRenders(ctx, backends, [][]backend.Backend{bs}, []types.RenderRequest{request}, replies, mismatchConfig, lg)
+	metrics, stats, errs = replies[0].Metrics, replies[0].Stats, replies[0].Errors
 	ms.Renders.Add(float64(stats.DataPointCount))
 	ms.RenderMismatches.Add(float64(stats.MismatchCount))
 	ms.RenderFixedMismatches.Add(float64(stats.FixedMismatchCount))
@@ -181,9 +184,6 @@ func errorsFanIn(errs []error, nBackends int, ms *ZipperPrometheusMetrics) error
 				nNotFound, nUnreachable))
 		}
 		message := fmt.Sprintf("all backends failed with mixed errors: %+v", counts)
-		if len(message) > 300 {
-			message = message[:300]
-		}
 		return errors.New(message)
 	}
 }
