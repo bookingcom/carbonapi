@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/bookingcom/carbonapi/pkg/backend"
 	bnet "github.com/bookingcom/carbonapi/pkg/backend/net"
 	"github.com/bookingcom/carbonapi/pkg/carbonapipb"
 	"github.com/bookingcom/carbonapi/pkg/cfg"
@@ -86,6 +87,9 @@ func TestUnreachableNotFoundFanIn(t *testing.T) {
 }
 
 func TestUnreachableNotFoundHandlers(t *testing.T) {
+	// Exercise final fan-in without inheriting a retry window from app setup.
+	backend.SetConnectRetry(backend.ConnectRetry{})
+	t.Cleanup(func() { backend.SetConnectRetry(backend.ConnectRetry{}) })
 	// Separate clusters leave a whole cluster unreachable, with no replica
 	// recovery to hide the connection error before application fan-in.
 	for _, failure := range []struct {
