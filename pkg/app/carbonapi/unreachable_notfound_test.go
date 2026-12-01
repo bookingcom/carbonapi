@@ -36,6 +36,7 @@ func TestUnreachableNotFoundFanIn(t *testing.T) {
 		{"network_unreachable", transport("dial", syscall.ENETUNREACH), true},
 		{"dial_timeout", transport("dial", syscall.ETIMEDOUT), false},
 		{"read_timeout", transport("read", syscall.ETIMEDOUT), false},
+		{"invalid_dial_argument", transport("dial", syscall.EINVAL), false},
 		{"deadline", context.DeadlineExceeded, false},
 		{"canceled", context.Canceled, false},
 		{"http_500", bnet.ErrHTTPCode(500), false},
