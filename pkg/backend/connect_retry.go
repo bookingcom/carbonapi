@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -27,8 +28,8 @@ type ConnectRetry struct {
 	Retries    prometheus.Counter // repeated fetches
 	Recoveries prometheus.Counter // repeated fetches that the backend answered
 	// Cancellations counts unreachable fetches given up because another
-	// replica group of the same cluster answered for the target (data or
-	// not-found).
+	// replica group of the same cluster answered, or every literal target
+	// was returned by another cluster.
 	Cancellations prometheus.Counter
 }
 
@@ -94,6 +95,8 @@ type renderFetch struct {
 // only delay the response. Retries are for the case where every copy of the
 // cluster is unreachable, such as a one-group cluster restarting. It returns
 // early when the request deadline cannot fit another attempt.
+// An already returned literal target also needs no retry against unrelated
+// clusters. Globs still need every cluster: another cluster can hold more names.
 func retryUnreachable(ctx context.Context, fetches []renderFetch, lg *zap.Logger) {
 	policy := connectRetry.Load()
 	if policy == nil || policy.Window <= 0 {
@@ -244,7 +247,8 @@ func awaitRetries(fetches []renderFetch, flights []retryFlight) {
 
 // cancelCovered gives up the unreachable fetches of every replica group whose
 // target another group of the same cluster has answered for, with data or
-// not-found. Their errors become final plain connect errors and the fan-in
+// not-found, or when all literal targets were returned by another cluster.
+// Their errors become final plain connect errors and the fan-in
 // decides the render exactly as without retries (renderGroupErrors): they
 // count as the cluster's not-found when every other group of the cluster
 // answered not-found, and otherwise stay errors for the required-fetch and replica-group rules. Ungrouped
@@ -252,9 +256,10 @@ func awaitRetries(fetches []renderFetch, flights []retryFlight) {
 func cancelCovered(fetches []renderFetch, policy *ConnectRetry, lg *zap.Logger) {
 	for fi := range fetches {
 		f := &fetches[fi]
+		literalsAnswered := f.literalTargetsAnswered()
 		for gi := range f.groups {
 			g := &f.groups[gi]
-			if !g.unrecovered() || !f.covered(g.cluster) {
+			if !g.unrecovered() || !(f.covered(g.cluster) || g.cluster != "" && literalsAnswered) {
 				continue
 			}
 			n := 0
@@ -270,12 +275,43 @@ func cancelCovered(fetches []renderFetch, policy *ConnectRetry, lg *zap.Logger) 
 			if policy.Cancellations != nil {
 				policy.Cancellations.Add(float64(n))
 			}
-			lg.Debug("render connect retry cancelled: another replica group of the cluster answered",
+			lg.Debug("render connect retry cancelled: replica answered or literal targets returned",
 				zap.Strings("targets", f.request.Targets),
 				zap.String("cluster", g.cluster),
 				zap.Int("fetches", n))
 		}
 	}
+}
+
+// literalTargetsAnswered only accepts positive, exact-name coverage of every
+// target. A not-found in another cluster, a partial multi-target reply or a glob
+// cannot establish this. Keep final fan-in errors unchanged: skipping a retry
+// does not turn an unavailable cluster into a not-found answer.
+func (f *renderFetch) literalTargetsAnswered() bool {
+	if len(f.request.Targets) == 0 {
+		return false
+	}
+	for _, target := range f.request.Targets {
+		if strings.ContainsAny(target, "*?[]{}\\") {
+			return false
+		}
+		found := false
+		for _, metrics := range f.messages {
+			for _, metric := range metrics {
+				if metric.Name == target {
+					found = true
+					break
+				}
+			}
+			if found {
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 // covered reports whether a replica group of cluster gave a definitive answer
