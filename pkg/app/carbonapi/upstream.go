@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
+	"os"
 	"sort"
 	"strings"
 	"syscall"
@@ -127,6 +129,16 @@ func backendUnreachable(err error) bool {
 	if !errors.As(err, &transport) || transport.Timeout() ||
 		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
+	}
+	if errors.Is(transport, syscall.EINVAL) {
+		// A blackhole route can reject connect with EINVAL. Only connection
+		// setup means no backend answered; EINVAL during I/O stays a failure.
+		var op *net.OpError
+		if errors.As(transport, &op) {
+			return op.Op == "dial"
+		}
+		var call *os.SyscallError
+		return errors.As(transport, &call) && call.Syscall == "connect"
 	}
 	return errors.Is(transport, syscall.ECONNREFUSED) ||
 		errors.Is(transport, syscall.ECONNRESET) ||

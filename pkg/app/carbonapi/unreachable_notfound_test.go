@@ -36,7 +36,13 @@ func TestUnreachableNotFoundFanIn(t *testing.T) {
 		{"network_unreachable", transport("dial", syscall.ENETUNREACH), true},
 		{"dial_timeout", transport("dial", syscall.ETIMEDOUT), false},
 		{"read_timeout", transport("read", syscall.ETIMEDOUT), false},
-		{"invalid_dial_argument", transport("dial", syscall.EINVAL), false},
+		{"invalid_dial_argument", transport("dial", syscall.EINVAL), true},
+		{"invalid_connect_argument", &url.Error{Op: "Get", URL: "http://backend.invalid", Err: os.NewSyscallError("connect", syscall.EINVAL)}, true},
+		{"invalid_read_argument", transport("read", syscall.EINVAL), false},
+		{"invalid_write_argument", transport("write", syscall.EINVAL), false},
+		{"invalid_read_with_connect_syscall", &url.Error{Op: "Get", URL: "http://backend.invalid", Err: &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("connect", syscall.EINVAL)}}, false},
+		{"invalid_transport_argument", &url.Error{Op: "Get", URL: "http://backend.invalid", Err: syscall.EINVAL}, false},
+		{"invalid_argument", syscall.EINVAL, false},
 		{"deadline", context.DeadlineExceeded, false},
 		{"canceled", context.Canceled, false},
 		{"http_500", bnet.ErrHTTPCode(500), false},
@@ -82,29 +88,37 @@ func TestUnreachableNotFoundFanIn(t *testing.T) {
 func TestUnreachableNotFoundHandlers(t *testing.T) {
 	// Separate clusters leave a whole cluster unreachable, with no replica
 	// recovery to hide the connection error before application fan-in.
-	for _, allUnreachable := range []bool{false, true} {
-		t.Run(fmt.Sprintf("all_unreachable_%v", allUnreachable), func(t *testing.T) {
-			answer := error(types.ErrMetricsNotFound)
-			if allUnreachable {
-				answer = refusedAt("second.invalid")
-			}
-			app := partialRenderApp(t,
-				&partialRenderBackend{path: "m.missing", cluster: "first", dc: "one", err: refusedAt("first.invalid")},
-				&partialRenderBackend{path: "m.missing", cluster: "second", dc: "two", err: answer})
-			w := partialRenderRequest(app, "sum(transformNull(aliasByNode(m.missing, 1), 0))")
-			want := http.StatusOK
-			if allUnreachable {
-				want = http.StatusInternalServerError
-			}
-			if w.Code != want || (!allUnreachable && w.Body.String() != "[]") {
-				t.Fatalf("render: %d %s", w.Code, w.Body.String())
-			}
-			replies := sendGroupedRenderRequests(app, context.Background(), []string{"m.missing"}, 1, 2, &carbonapipb.AccessLogDetails{}, zap.NewNop())
-			var nf types.ErrNotFound
-			if replies[0].error == nil || errors.As(replies[0].error, &nf) == allUnreachable {
-				t.Fatalf("grouped render: %v", replies[0].error)
-			}
-		})
+	for _, failure := range []struct {
+		name string
+		err  error
+	}{
+		{"refused", syscall.ECONNREFUSED},
+		{"invalid_dial_argument", syscall.EINVAL},
+	} {
+		for _, allUnreachable := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/all_unreachable_%v", failure.name, allUnreachable), func(t *testing.T) {
+				answer := error(types.ErrMetricsNotFound)
+				if allUnreachable {
+					answer = refusedAt("second.invalid")
+				}
+				app := partialRenderApp(t,
+					&partialRenderBackend{path: "m.missing", cluster: "first", dc: "one", err: &url.Error{Op: "Get", URL: "http://first.invalid/render", Err: &net.OpError{Op: "dial", Net: "tcp", Err: failure.err}}},
+					&partialRenderBackend{path: "m.missing", cluster: "second", dc: "two", err: answer})
+				w := partialRenderRequest(app, "sum(transformNull(aliasByNode(m.missing, 1), 0))")
+				want := http.StatusOK
+				if allUnreachable {
+					want = http.StatusInternalServerError
+				}
+				if w.Code != want || (!allUnreachable && w.Body.String() != "[]") {
+					t.Fatalf("render: %d %s", w.Code, w.Body.String())
+				}
+				replies := sendGroupedRenderRequests(app, context.Background(), []string{"m.missing"}, 1, 2, &carbonapipb.AccessLogDetails{}, zap.NewNop())
+				var nf types.ErrNotFound
+				if replies[0].error == nil || errors.As(replies[0].error, &nf) == allUnreachable {
+					t.Fatalf("grouped render: %v", replies[0].error)
+				}
+			})
+		}
 	}
 	for _, handler := range []string{"find", "info", "expand"} {
 		t.Run(handler, func(t *testing.T) {
