@@ -51,7 +51,8 @@ type ZipperPrometheusMetrics struct {
 	RenderMismatchedResponses prometheus.Counter
 	Renders                   prometheus.Counter
 
-	BackendResponses *prometheus.CounterVec
+	BackendResponses           *prometheus.CounterVec
+	UnreachableBackendsIgnored prometheus.Counter
 
 	BackendConnectRetries    prometheus.Counter
 	BackendConnectRecoveries prometheus.Counter
@@ -347,6 +348,7 @@ func registerPrometheusMetrics(ms *PrometheusMetrics, zms *ZipperPrometheusMetri
 	prometheus.MustRegister(zms.RenderFixedMismatches)
 	prometheus.MustRegister(zms.RenderMismatchedResponses)
 	prometheus.MustRegister(zms.BackendResponses)
+	prometheus.MustRegister(zms.UnreachableBackendsIgnored)
 	prometheus.MustRegister(zms.BackendConnectRetries)
 	prometheus.MustRegister(zms.BackendConnectRecoveries)
 	prometheus.MustRegister(zms.BackendConnectCancels)
@@ -364,6 +366,10 @@ func registerPrometheusMetrics(ms *PrometheusMetrics, zms *ZipperPrometheusMetri
 
 func NewZipperPrometheusMetrics(config cfg.Zipper) *ZipperPrometheusMetrics {
 	return &ZipperPrometheusMetrics{
+		UnreachableBackendsIgnored: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "unreachable_backends_ignored_total",
+			Help: "Unreachable backend errors ignored because every answering backend returned not found.",
+		}),
 		RenderMismatchedResponses: prometheus.NewCounter(
 			prometheus.CounterOpts{
 				Name: "render_mismatched_responses_total",

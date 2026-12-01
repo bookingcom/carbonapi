@@ -99,11 +99,11 @@ func TestFindInfoRefusedStoreNotFound(t *testing.T) {
 			refused("cy", "dc1a"), nf("cy", "dc1a"), refused("cy", "dc2b"), store("cy", "dc2b", afterAccept),
 		}, false},
 		{"other_cluster_server_error", []*lookupStore{refused("cy", "dc1a"), nf("cy", "dc2b"), store("cz", "dc1a", serverError)}, false},
-		{"only_member_of_cluster", []*lookupStore{refused("cw", "dc1b"), nf("cy", "dc2b"), nf("cy", "dc1a")}, false},
-		{"cluster_unreachable", []*lookupStore{refused("cy", "dc1a"), refused("cy", "dc2b"), nf("cz", "dc1a")}, false},
+		{"only_member_of_cluster", []*lookupStore{refused("cw", "dc1b"), nf("cy", "dc2b"), nf("cy", "dc1a")}, true},
+		{"cluster_unreachable", []*lookupStore{refused("cy", "dc1a"), refused("cy", "dc2b"), nf("cz", "dc1a")}, true},
 		{"server_error", []*lookupStore{store("cy", "dc1a", serverError), nf("cy", "dc2b")}, false},
 		{"timeout_after_accept", []*lookupStore{store("cy", "dc1a", afterAccept), nf("cy", "dc2b")}, false},
-		{"ungrouped", []*lookupStore{refused("", ""), nf("", "")}, false},
+		{"ungrouped", []*lookupStore{refused("", ""), nf("", "")}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			impls := make([]backend.BackendImpl, len(tc.stores))

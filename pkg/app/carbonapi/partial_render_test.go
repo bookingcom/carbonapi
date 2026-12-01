@@ -265,7 +265,7 @@ func TestErrorsFanInNotFound(t *testing.T) {
 		{"timeout_plus_not_found", []error{context.DeadlineExceeded, types.ErrMetricsNotFound, types.ErrMetricsNotFound}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := errorsFanIn(tc.errs, len(tc.errs))
+			err := errorsFanIn(tc.errs, len(tc.errs), nil)
 			var notFound types.ErrNotFound
 			if err == nil || errors.As(err, &notFound) != tc.notFound {
 				t.Fatalf("error = %v, want NotFound %v", err, tc.notFound)
