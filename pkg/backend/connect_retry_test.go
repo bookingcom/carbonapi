@@ -218,8 +218,8 @@ func TestConnectRetryCancelledByOtherGroup(t *testing.T) {
 	}
 }
 
-// Only an answer from a replica group of the same cluster makes a retry
-// redundant.
+// Without positive coverage of every literal target, only an answer from a
+// replica group of the same cluster makes a retry redundant.
 func TestConnectRetryNotCancelledWithoutReplicaAnswer(t *testing.T) {
 	const window = 150 * time.Millisecond
 	for _, tc := range []struct {
@@ -242,7 +242,8 @@ func TestConnectRetryNotCancelledWithoutReplicaAnswer(t *testing.T) {
 			refused, _ := retryStoreIn("dc1", cluster, 1<<30, refusedDial, nil)
 			peer, _ := retryStoreIn(tc.dc, tc.cluster, 0, nil, tc.answer)
 			start := time.Now()
-			Renders(context.Background(), []Backend{refused, peer}, types.NewRenderRequest([]string{"m"}, 1, 4),
+			// Other-cluster data cannot cover a glob: more names may be missing.
+			Renders(context.Background(), []Backend{refused, peer}, types.NewRenderRequest([]string{"m.*"}, 1, 4),
 				cfg.RenderReplicaMismatchConfig{}, zap.NewNop())
 			if elapsed := time.Since(start); elapsed < window-20*time.Millisecond || counterValue(retries) == 0 || counterValue(cancels) != 0 {
 				t.Fatalf("gave up after %v: retries %v cancels %v, want the full window", elapsed, counterValue(retries), counterValue(cancels))
@@ -553,5 +554,65 @@ func TestRenderUnreachableGroupClusterNotFound(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestConnectRetryOtherClusterLiteralCoverage(t *testing.T) {
+	const window = 150 * time.Millisecond
+	for _, tc := range []struct {
+		name              string
+		targets, returned []string
+		answer            error
+		wantRetry         bool
+	}{
+		{name: "literal_data", targets: []string{"m"}, returned: []string{"m"}},
+		{name: "all_literals", targets: []string{"m", "n"}, returned: []string{"m", "n"}},
+		{name: "partial_literals", targets: []string{"m", "n"}, returned: []string{"m"}, wantRetry: true},
+		{name: "not_found", targets: []string{"m"}, answer: types.ErrMetricsNotFound, wantRetry: true},
+		{name: "empty_reply", targets: []string{"m"}, wantRetry: true},
+		{name: "different_name", targets: []string{"m"}, returned: []string{"n"}, wantRetry: true},
+		{name: "glob", targets: []string{"m.*"}, returned: []string{"m.one"}, wantRetry: true},
+		{name: "mixed_literal_glob", targets: []string{"m", "n.*"}, returned: []string{"m", "n.one"}, wantRetry: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			retries, _, cancels := fastConnectRetryCancels(t, window)
+			var backends []Backend
+			for _, dc := range []string{"zone1", "zone2", "zone3"} {
+				b, _ := retryStoreIn(dc, "unavailable", 1<<30, refusedDial, nil)
+				backends = append(backends, b)
+			}
+			healthy, _ := retryStoreFunc("zone1", "other", 0, nil, func(context.Context, types.RenderRequest) ([]types.Metric, error) {
+				return coalesceMetrics(tc.returned), tc.answer
+			})
+			backends = append(backends, healthy)
+			start := time.Now()
+			metrics, _, errs := Renders(context.Background(), backends, types.NewRenderRequest(tc.targets, 1, 4), cfg.RenderReplicaMismatchConfig{}, zap.NewNop())
+			elapsed := time.Since(start)
+			t.Logf("elapsed %v, retries %v", elapsed, counterValue(retries))
+			if len(metrics) != len(tc.returned) {
+				t.Fatalf("metrics %+v", metrics)
+			}
+			// Skipping retry must preserve the unavailable cluster's errors; another
+			// cluster's data does not turn them into not-found.
+			if len(errs) < 3 {
+				t.Fatalf("errors %v", errs)
+			}
+			for _, err := range errs[:3] {
+				if !errors.Is(err, syscall.ECONNREFUSED) {
+					t.Fatalf("error %v, want refusal", err)
+				}
+				var marker unreachableError
+				if errors.As(err, &marker) {
+					t.Fatalf("retry marker leaked: %v", err)
+				}
+			}
+			if tc.wantRetry {
+				if elapsed < window-20*time.Millisecond || counterValue(retries) == 0 || counterValue(cancels) != 0 {
+					t.Fatalf("gave up early: elapsed %v, retries %v, cancellations %v", elapsed, counterValue(retries), counterValue(cancels))
+				}
+			} else if counterValue(retries) != 0 || counterValue(cancels) != 3 {
+				t.Fatalf("retried despite literal coverage: retries %v, cancellations %v", counterValue(retries), counterValue(cancels))
+			}
+		})
 	}
 }
