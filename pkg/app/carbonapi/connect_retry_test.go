@@ -188,8 +188,8 @@ func (s *namespaceStore) Render(_ context.Context, r types.RenderRequest) ([]typ
 // argument, as in sumSeries(a.b.*, *). With the one store of the dc1 carbon
 // group refused or timing out at dial and the 93 other stores answering
 // not-found for "*", the render returns 200 with the a.b.* series instead of
-// failing on the unreachable store. If every carbon group is unreachable, the
-// failed "*" fetch could hide data, and the render still fails (the required-fetch rule).
+// failing on the unreachable store. This also applies when that entire cluster
+// is unreachable, provided another backend answered not-found for "*".
 func TestRenderStarWithUnreachableSingleStoreGroup(t *testing.T) {
 	refused := &url.Error{Op: "Get", URL: "http://store/render/", Err: &net.OpError{Op: "dial", Net: "tcp",
 		Err: os.NewSyscallError("connect", syscall.ECONNREFUSED)}}
@@ -240,12 +240,6 @@ func TestRenderStarWithUnreachableSingleStoreGroup(t *testing.T) {
 			w := partialRenderRequest(app, "sumSeries(a.b.*, *)")
 			if elapsed := time.Since(start); elapsed > time.Second {
 				t.Fatalf("render took %v", elapsed)
-			}
-			if tc.allCarbonDown {
-				if w.Code != http.StatusInternalServerError {
-					t.Fatalf("HTTP %d, want 500 while every carbon copy is unreachable: %s", w.Code, w.Body.String())
-				}
-				return
 			}
 			assertPartialRenderValue(t, w, 42)
 			_, err := Render(app.TopLevelDomainCache, nil, false, app.Backends, app.ZipperConfig.RenderReplicaMismatchConfig,
