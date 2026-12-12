@@ -1,11 +1,14 @@
 package promapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"math"
 	"net/http"
 	"strconv"
+	"sync"
+	"unicode/utf8"
 
 	jsoniter "github.com/json-iterator/go"
 	"github.com/prometheus/prometheus/model/histogram"
@@ -14,19 +17,28 @@ import (
 	"github.com/prometheus/prometheus/promql/parser"
 )
 
-var unescapedQueryLabels = jsoniter.Config{EscapeHTML: false}.Froze()
+// Keep small responses on the same buffer across requests without retaining
+// the backing arrays of large range results.
+const maxPooledQueryJSONBytes = 64 << 10
 
-func vectorJSON(v promql.Vector, frontend bool) json.RawMessage {
-	b := []byte{'['}
-	var stream *jsoniter.Stream
-	if !frontend {
-		stream = jsoniter.NewStream(unescapedQueryLabels, nil, 0)
+var queryJSONBuffers = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 1024)
+		return &b
+	},
+}
+
+func appendVectorJSON(b []byte, v promql.Vector, frontend bool) []byte {
+	b = append(b, '[')
+	labelEncoding := prometheusLabelJSON
+	if frontend {
+		labelEncoding = escapedJSON
 	}
 	for i, s := range v {
 		if i > 0 {
 			b = append(b, ',')
 		}
-		b = appendMetric(b, s.Metric, stream)
+		b = appendMetric(b, s.Metric, labelEncoding)
 		if s.H == nil {
 			b = append(b, `,"value":`...)
 			b = appendPoint(b, s.T, s.F, frontend, frontend)
@@ -39,14 +51,13 @@ func vectorJSON(v promql.Vector, frontend bool) json.RawMessage {
 	return append(b, ']')
 }
 
-func matrixJSON(m promql.Matrix, frontend bool) json.RawMessage {
-	b := []byte{'['}
-	stream := jsoniter.NewStream(unescapedQueryLabels, nil, 0)
+func appendMatrixJSON(b []byte, m promql.Matrix, frontend bool) []byte {
+	b = append(b, '[')
 	for i, s := range m {
 		if i > 0 {
 			b = append(b, ',')
 		}
-		b = appendMetric(b, s.Metric, stream)
+		b = appendMetric(b, s.Metric, prometheusLabelJSON)
 		if len(s.Floats) > 0 {
 			b = append(b, `,"values":[`...)
 			for j, p := range s.Floats {
@@ -131,16 +142,148 @@ func appendHistogramPoint(b []byte, at int64, h *histogram.FloatHistogram, front
 	return append(b, '}', ']')
 }
 
-func appendMetric(b []byte, ls labels.Labels, stream *jsoniter.Stream) []byte {
+func appendMetric(b []byte, ls labels.Labels, encoding queryStringEncoding) []byte {
 	b = append(b, `{"metric":`...)
-	if stream == nil {
-		// Frontend instant vectors use the labels' JSON marshaler.
+	start := len(b)
+	b = append(b, '{')
+	var previous string
+	first, ordered := true, true
+	ls.Range(func(l labels.Label) {
+		if !first {
+			b = append(b, ',')
+			if encoding == escapedJSON && l.Name <= previous {
+				ordered = false
+			}
+		}
+		first, previous = false, l.Name
+		b = appendQueryString(b, l.Name, encoding)
+		b = appendQueryString(append(b, ':'), l.Value, encoding)
+	})
+	if !ordered {
+		// The frontend labels marshaler sorts keys and collapses duplicates.
 		metric, _ := ls.MarshalJSON()
-		return append(b, metric...)
+		return append(b[:start], metric...)
 	}
-	stream.SetBuffer(b)
-	writeLabelSet(stream, ls)
-	return stream.Buffer()
+	return append(b, '}')
+}
+
+type queryStringEncoding uint8
+
+const (
+	prometheusLabelJSON queryStringEncoding = iota // Prometheus uses jsoniter without HTML escaping.
+	plainJSON                                      // The response encoder disables HTML escaping.
+	escapedJSON                                    // Frontend instant labels and string values use json.Marshal.
+)
+
+var queryLabelJSON = jsoniter.Config{EscapeHTML: false}.Froze()
+
+func appendQueryString(b []byte, s string, encoding queryStringEncoding) []byte {
+	escapeHTML := encoding == escapedJSON
+	initial := b
+	b = append(b, '"')
+	start := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= utf8.RuneSelf {
+			return appendEscapedQueryString(initial, s, encoding)
+		}
+		if c >= ' ' && c != '"' && c != '\\' &&
+			(!escapeHTML || (c != '<' && c != '>' && c != '&')) {
+			continue
+		}
+		b = append(b, s[start:i]...)
+		switch c {
+		case '"', '\\':
+			b = append(b, '\\', c)
+		case '\n':
+			b = append(b, `\n`...)
+		case '\r':
+			b = append(b, `\r`...)
+		case '\t':
+			b = append(b, `\t`...)
+		default:
+			const hex = "0123456789abcdef"
+			switch {
+			case c == '\b' && encoding != prometheusLabelJSON:
+				b = append(b, `\b`...)
+			case c == '\f' && encoding != prometheusLabelJSON:
+				b = append(b, `\f`...)
+			default:
+				b = append(b, '\\', 'u', '0', '0', hex[c>>4], hex[c&15])
+			}
+		}
+		start = i + 1
+	}
+	return append(append(b, s[start:]...), '"')
+}
+
+// Keep unusual strings on the encoders that define their wire bytes. In
+// particular, jsoniter and encoding/json differ on control bytes and invalid
+// UTF-8. Go versions also handle raw Unicode separators differently.
+func appendEscapedQueryString(b []byte, s string, encoding queryStringEncoding) []byte {
+	if encoding == escapedJSON {
+		quoted, _ := json.Marshal(s)
+		return append(b, quoted...)
+	}
+	var value any = s
+	if encoding == prometheusLabelJSON {
+		stream := jsoniter.NewStream(queryLabelJSON, nil, 0)
+		stream.WriteString(s)
+		value = json.RawMessage(stream.Buffer())
+	}
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(value)
+	return append(b, out.Bytes()[:out.Len()-1]...)
+}
+
+func appendQueryAnnotations(b []byte, name string, messages []string) []byte {
+	if len(messages) == 0 {
+		return b
+	}
+	b = append(b, name...)
+	for i, message := range messages {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = appendQueryString(b, message, plainJSON)
+	}
+	return append(b, ']')
+}
+
+func writeQueryJSON(w http.ResponseWriter, value parser.Value, warnings, infos []string, frontend bool) {
+	buf := queryJSONBuffers.Get().(*[]byte)
+	b := append((*buf)[:0], `{"status":"success","data":{"resultType":"`...)
+	b = append(b, value.Type()...)
+	b = append(b, `","result":`...)
+	switch v := value.(type) {
+	case promql.Vector:
+		b = appendVectorJSON(b, v, frontend)
+	case promql.Matrix:
+		b = appendMatrixJSON(b, v, frontend)
+	case promql.Scalar:
+		b = appendPoint(b, v.T, v.V, true, frontend)
+	case promql.String:
+		b = strconv.AppendFloat(append(b, '['), float64(v.T)/1000, 'f', -1, 64)
+		b = appendQueryString(append(b, ','), v.V, escapedJSON)
+		b = append(b, ']')
+	default:
+		queryJSONBuffers.Put(buf)
+		writeJSON(w, response{Status: "success", Data: queryData{ResultType: value.Type(), Result: value}, Warnings: warnings, Infos: infos}, false)
+		return
+	}
+	b = append(b, '}')
+	b = appendQueryAnnotations(b, `,"warnings":[`, warnings)
+	b = appendQueryAnnotations(b, `,"infos":[`, infos)
+	b = append(b, '}')
+
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(b)
+	if cap(b) <= maxPooledQueryJSONBytes {
+		*buf = b[:0]
+	}
+	queryJSONBuffers.Put(buf)
 }
 
 func appendPoint(b []byte, at int64, value float64, shortest, frontend bool) []byte {
@@ -213,19 +356,7 @@ func (a *API) writeQueryResult(w http.ResponseWriter, result *promql.Result, exp
 		_, _ = w.Write(marshalQueryProtobuf(value, warnings, infos))
 		return
 	}
-	d := queryData{ResultType: value.Type(), Result: value}
-	switch v := value.(type) {
-	case promql.Vector:
-		d.Result = vectorJSON(v, frontend)
-	case promql.Matrix:
-		d.Result = matrixJSON(v, frontend)
-	case promql.Scalar:
-		if frontend && v.V == 0 {
-			v.V = 0
-		}
-		d.Result = v
-	}
-	writeJSON(w, response{Status: "success", Data: d, Warnings: warnings, Infos: infos}, false)
+	writeQueryJSON(w, value, warnings, infos, frontend)
 }
 
 func limitQueryResult(value parser.Value, limit int) (parser.Value, bool) {
