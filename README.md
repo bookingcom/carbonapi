@@ -15,6 +15,8 @@ CarbonAPI supports a significant subset of graphite functions; see
 [COMPATIBILITY](COMPATIBILITY.md). In our testing it has shown to be 5x-10x
 faster than requesting data from graphite-web.
 
+[Prometheus API and sealed reader](prom/README.md)
+
 ## DST-aligned comparisons
 
 `timeShift(metric, '7d', true, true)` enables the optional `alignDST` argument.
