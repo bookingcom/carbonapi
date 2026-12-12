@@ -1,3 +1,4 @@
+gorilla-handlers-compress-pool.patch
 prometheus-parser-functions.patch
 prometheus-prompb-signed-zero.patch
 prometheus-promql-used-duplicates.patch

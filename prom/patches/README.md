@@ -3,13 +3,15 @@
 Run `GOFLAGS=-mod=mod go mod tidy` after changing module requirements or imports,
 then run `make vendor` from the `prom/` module. The target regenerates `vendor/`
 from `go.mod` and `go.sum`, then applies the files listed in `patches/series` in
-order.
+order. The target then applies the reader's two go-carbon dependency patches
+from the pinned go-carbon module.
 
 If a vendored patch is needed, add it to this directory and list its filename
 in `series`, one filename per line. Regenerate vendor with the same target.
 
 | Patch | Upstream behavior and reason for the change | Check at upgrade |
 | --- | --- | --- |
+| `gorilla-handlers-compress-pool.patch` | Gorilla allocates a writer per encoded response. Reuse writers at the selected level and reset them away from the response before release. Encoding negotiation, headers and compressed bytes follow the original handler. | Compare the reader's encoded routes against Gorilla v1.5.2. Remove when upstream supplies equivalent pooling. |
 | `prometheus-parser-functions.patch` | The parser resolves functions from a process-wide registry. Accept a parser-specific immutable registry so the API can expose `holt_winters` through Prometheus's smoothing implementation and retain the other experimental gates. | Test both execution and formatting parsers. Remove when upstream supports scoped registration or callers have migrated the legacy name. |
 | `prometheus-prompb-signed-zero.patch` | The generated `Sample` marshaller elides both zero signs as a protobuf default. Test the float bits so the generated encoder preserves `-0` in SAMPLES responses. CarbonAPI can use that encoder directly. | Test both sample and chunk responses. Remove when upstream generation preserves the sign. |
 | `prometheus-promql-used-duplicates.patch` | Vector matching checks duplicates on the “one” side before seeing whether the other operand uses that group. Delay the check to a matched group, as Mimir 3.0.1 does. | Check both a join with unused duplicates and a conflicting match. |
