@@ -37,6 +37,42 @@ Compatibility covers the query and discovery routes and their response envelopes
 for supported queries, plus Prometheus remote read. The composite serves a sealed,
 read-only inventory.
 
+To run the same frontend separately from its readers, start it with
+`promreader -config reader.yaml` and configure HTTPS backend groups in
+`reader.yaml`:
+
+```yaml
+listen: '127.0.0.1:8080'
+backend_mode: http
+backend_groups:
+  - backends: ['https://reader.example.net:8443']
+    ca_file: reader-ca.pem
+    cert_file: frontend-cert.pem
+    key_file: frontend-key.pem
+    max_response_bytes: 536870912
+prometheus:
+  allowed_tenants: [example.team]
+  engine: strict
+  split_queries_by_interval: 0s
+```
+
+Each group lists the HTTPS origins that serve the go-carbon `/prom/v1/`
+read protocol. Origin URLs cannot contain credentials, path prefixes, query
+strings, or fragments. The frontend contacts only those origins and rejects
+redirects. Each group uses TLS 1.2 or newer and verifies the server
+certificate and hostname. Omit `ca_file` to use system trust roots. The
+optional client certificate and key must be configured together. Relative
+TLS file paths resolve from the reader configuration directory. The response
+byte limit applies after HTTP decompression and defaults to 512 MiB per
+backend response.
+
+Configure the frontend listener behind a gateway that authenticates clients
+and sets `X-Scope-OrgID`. The frontend checks that tenant against
+`allowed_tenants` before issuing reads. In HTTP mode, `GET /ready` indicates
+that the frontend is listening. Manage reader readiness independently.
+Omitting `backend_mode` selects the composite. The `-inproc-backend` flag is
+required for the composite and rejected in HTTP mode.
+
 Strict `promreader` keeps up to 1,024 parsed expressions with an 8 MiB
 estimated memory budget. Each evaluation gets its own tree. To override
 the budget, set both `prometheus.parse_cache.max_entries` and

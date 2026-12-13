@@ -65,7 +65,7 @@ func (b backend) userStats(ctx context.Context, tenant string) (userStats, error
 		return stats, err
 	}
 	req.Header.Set(TenantHeader, tenant)
-	resp, err := b.client.Do(req)
+	resp, err := b.do(req)
 	if err != nil {
 		return stats, err
 	}

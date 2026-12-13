@@ -3,6 +3,7 @@ package promapi
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"testing"
@@ -12,6 +13,18 @@ import (
 )
 
 func TestRangeFrontendLabelOrder(t *testing.T) {
+	t.Run("default", func(t *testing.T) { testRangeFrontendLabelOrder(t, engineRouteAPIWithOptions) })
+	t.Run("HTTPS", func(t *testing.T) {
+		testRangeFrontendLabelOrder(t, func(t *testing.T, data []engineFixtureSeries, split time.Duration, options FrontendOptions) *API {
+			srv := httptest.NewTLSServer(engineFixtureBackend(t, data))
+			t.Cleanup(srv.Close)
+			return newHTTPSFixtureAPI(t, srv, HTTPSBackendOptions{}, split, options)
+		})
+	})
+}
+
+func testRangeFrontendLabelOrder(t *testing.T, newAPI func(*testing.T, []engineFixtureSeries, time.Duration, FrontendOptions) *API) {
+	t.Helper()
 	points := []promwire.Sample{{Timestamp: 11000, Value: 1}, {Timestamp: 13000, Value: 2}}
 	data := []engineFixtureSeries{
 		{"demo_order", []promwire.Label{{Name: "item", Value: "a"}, {Name: "zone", Value: "short-value"}}, points},
@@ -38,7 +51,7 @@ func TestRangeFrontendLabelOrder(t *testing.T) {
 			if tc.cache {
 				options.ResultsCache = ResultsCacheOptions{MaxSizeBytes: 1 << 20}
 			}
-			api := engineRouteAPIWithOptions(t, data, tc.split, options)
+			api := newAPI(t, data, tc.split, options)
 			mux := http.NewServeMux()
 			api.RegisterQueries(mux, "")
 			params := url.Values{"start": {"11"}, "end": {"13"}, "step": {"1"}, "query": {"demo_order"}}

@@ -541,7 +541,7 @@ func (b backend) cardinalityRows(ctx context.Context, tenant string, mode cardin
 		return err
 	}
 	req.Header.Set(TenantHeader, tenant)
-	resp, err := b.client.Do(req)
+	resp, err := b.do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()

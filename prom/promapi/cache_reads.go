@@ -112,7 +112,7 @@ func (b backend) validateCacheReads(ctx context.Context, tenant string, body []b
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(TenantHeader, tenant)
-	resp, err := b.client.Do(req)
+	resp, err := b.do(req)
 	if err != nil {
 		return false
 	}

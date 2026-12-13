@@ -28,7 +28,11 @@ func main() {
 		fmt.Println(BuildVersion)
 		return
 	}
-	if *config == "" || *backend == "" {
+	emptyBackendFlag := false
+	flag.Visit(func(f *flag.Flag) {
+		emptyBackendFlag = emptyBackendFlag || f.Name == "inproc-backend" && *backend == ""
+	})
+	if *config == "" || emptyBackendFlag {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -45,37 +49,21 @@ func run(ctx context.Context, config, backend string) error {
 	if err != nil {
 		return err
 	}
-	app, err := sealedBackend(backend)
+	api, closeBackend, err := openBackend(cfg, backend)
 	if err != nil {
 		return err
 	}
-	opts := cfg.Prometheus
-	if err := zapwriter.ApplyConfig(app.Config.Logging); err != nil {
-		return err
-	}
-	if err := app.Start(); err != nil {
-		return err
-	}
 	drained := true
-	defer func() {
-		if drained {
-			app.Stop()
-		}
-	}()
+	defer func() { closeBackend(drained) }()
 	if ctx.Err() != nil {
 		return nil
 	}
 
-	wire := &http.Transport{MaxIdleConnsPerHost: 10, IdleConnTimeout: 90 * time.Second}
-	defer wire.CloseIdleConnections()
-	storageURL := "http://" + app.Carbonserver.HTTPListener().Addr().String()
-	transport := localSelectTransport{selectRows: app.Carbonserver.SelectInProcess, wire: wire}
-	api, err := promapi.NewWithBackendTransport(storageURL, transport, opts.AllowedTenants, opts.SplitQueriesByInterval, opts.DiscoveryOptions, opts.QueryLimits, opts.FrontendOptions)
-	if err != nil {
-		return err
-	}
 	listener, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
+		if cfg.BackendMode == "http" {
+			return errors.New("cannot listen for Prometheus requests")
+		}
 		return fmt.Errorf("listen for Prometheus requests: %w", err)
 	}
 	server := &http.Server{Handler: readerHandler(api, cfg.Prefix), ReadHeaderTimeout: 10 * time.Second}
@@ -97,4 +85,72 @@ func run(ctx context.Context, config, backend string) error {
 		return nil
 	}
 	return err
+}
+
+func openBackend(cfg readerConfig, backend string) (*promapi.API, func(bool), error) {
+	if cfg.BackendMode == "http" {
+		if backend != "" {
+			return nil, nil, errors.New("backend_mode: http cannot be combined with -inproc-backend")
+		}
+		return openHTTPBackends(cfg)
+	}
+	if backend == "" {
+		return nil, nil, errors.New("-inproc-backend is required unless backend_mode: http is configured")
+	}
+
+	app, err := sealedBackend(backend)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := zapwriter.ApplyConfig(app.Config.Logging); err != nil {
+		return nil, nil, err
+	}
+	if err := app.Start(); err != nil {
+		return nil, nil, err
+	}
+
+	wire := &http.Transport{MaxIdleConnsPerHost: 10, IdleConnTimeout: 90 * time.Second}
+	closeBackend := func(drained bool) {
+		wire.CloseIdleConnections()
+		if drained {
+			app.Stop()
+		}
+	}
+	storageURL := "http://" + app.Carbonserver.HTTPListener().Addr().String()
+	transport := localSelectTransport{selectRows: app.Carbonserver.SelectInProcess, wire: wire}
+	opts := cfg.Prometheus
+	api, err := promapi.NewWithBackendTransport(storageURL, transport, opts.AllowedTenants, opts.SplitQueriesByInterval, opts.DiscoveryOptions, opts.QueryLimits, opts.FrontendOptions)
+	if err != nil {
+		closeBackend(true)
+		return nil, nil, err
+	}
+	return api, closeBackend, nil
+}
+
+func openHTTPBackends(cfg readerConfig) (*promapi.API, func(bool), error) {
+	clients := make([]*promapi.HTTPSBackendGroup, 0, len(cfg.BackendGroups))
+	closeBackend := func(bool) {
+		for _, client := range clients {
+			client.CloseIdleConnections()
+		}
+	}
+	var addresses []string
+	groups := make([]promapi.BackendGroup, 0, len(cfg.BackendGroups))
+	for i, entry := range cfg.BackendGroups {
+		group, err := promapi.NewHTTPSBackendGroup(entry.Backends, entry.HTTPSBackendOptions)
+		if err != nil {
+			closeBackend(true)
+			return nil, nil, fmt.Errorf("backend_groups entry %d: %w", i+1, err)
+		}
+		clients = append(clients, group)
+		groups = append(groups, group)
+		addresses = append(addresses, group.Backends()...)
+	}
+	opts := cfg.Prometheus
+	api, err := promapi.NewWithFrontendOptions(addresses, opts.AllowedTenants, groups, opts.SplitQueriesByInterval, opts.DiscoveryOptions, opts.QueryLimits, opts.FrontendOptions)
+	if err != nil {
+		closeBackend(true)
+		return nil, nil, err
+	}
+	return api, closeBackend, nil
 }

@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -17,10 +18,17 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+type backendGroupConfig struct {
+	Backends                    []string `mapstructure:"backends"`
+	promapi.HTTPSBackendOptions `mapstructure:",squash"`
+}
+
 type readerConfig struct {
-	Listen     string
-	Prefix     string
-	Prometheus struct {
+	Listen        string
+	Prefix        string
+	BackendMode   string               `mapstructure:"backend_mode"`
+	BackendGroups []backendGroupConfig `mapstructure:"backend_groups"`
+	Prometheus    struct {
 		AllowedTenants           []string      `mapstructure:"allowed_tenants"`
 		SplitQueriesByInterval   time.Duration `mapstructure:"split_queries_by_interval"`
 		promapi.DiscoveryOptions `mapstructure:",squash"`
@@ -33,30 +41,51 @@ func loadConfig(filename string) (readerConfig, error) {
 	var cfg readerConfig
 	file, err := os.Open(filename)
 	if err != nil {
-		return cfg, err
+		return cfg, errors.New("cannot open reader config")
 	}
 	defer file.Close()
 
 	input := yaml.NewDecoder(file)
 	var values map[string]any
 	if err := input.Decode(&values); err != nil {
-		return cfg, fmt.Errorf("decode reader config: %w", err)
+		return cfg, errors.New("invalid reader YAML")
 	}
 	if err := input.Decode(new(any)); err != io.EOF {
 		return cfg, errors.New("reader config requires a single YAML document")
 	}
 	var metadata mapstructure.Metadata
 	decoder, err := mapstructure.NewDecoder(&mapstructure.DecoderConfig{
-		Result:      &cfg,
-		ErrorUnused: true,
-		Metadata:    &metadata,
-		DecodeHook:  mapstructure.StringToTimeDurationHookFunc(),
+		Result:     &cfg,
+		Metadata:   &metadata,
+		DecodeHook: mapstructure.StringToTimeDurationHookFunc(),
 	})
 	if err != nil {
 		return cfg, err
 	}
 	if err := decoder.Decode(values); err != nil {
-		return cfg, fmt.Errorf("decode reader config: %w", err)
+		return cfg, errors.New("invalid reader config fields")
+	}
+
+	if len(metadata.Unused) != 0 {
+		return cfg, errors.New("unknown fields in reader config")
+	}
+	switch cfg.BackendMode {
+	case "":
+		if cfg.BackendGroups != nil {
+			return cfg, errors.New("backend_groups requires backend_mode: http")
+		}
+	case "http":
+		if len(cfg.BackendGroups) == 0 {
+			return cfg, errors.New("backend_mode: http requires at least one backend group")
+		}
+		for i := range cfg.BackendGroups {
+			group := &cfg.BackendGroups[i]
+			group.CAFile = configRelativePath(filename, group.CAFile)
+			group.CertFile = configRelativePath(filename, group.CertFile)
+			group.KeyFile = configRelativePath(filename, group.KeyFile)
+		}
+	default:
+		return cfg, errors.New("backend_mode must be http or omitted")
 	}
 	if cfg.Listen == "" {
 		return cfg, errors.New("listen is required")
@@ -72,9 +101,23 @@ func loadConfig(filename string) (readerConfig, error) {
 		return cfg, errors.New("prometheus.split_queries_by_interval must be zero or a positive whole number of milliseconds")
 	}
 	if err := errors.Join(p.DiscoveryOptions.Validate(), p.QueryLimits.Validate(), p.FrontendOptions.Validate()); err != nil {
+		if cfg.BackendMode == "http" {
+			return cfg, errors.New("invalid prometheus reader options")
+		}
 		return cfg, err
 	}
-	return cfg, promapi.ValidateAllowedTenants(p.AllowedTenants)
+	err = promapi.ValidateAllowedTenants(p.AllowedTenants)
+	if err != nil && cfg.BackendMode == "http" && len(p.AllowedTenants) != 0 {
+		return cfg, errors.New("invalid tenant ID in prometheus.allowed_tenants")
+	}
+	return cfg, err
+}
+
+func configRelativePath(config, file string) string {
+	if file == "" || filepath.IsAbs(file) {
+		return file
+	}
+	return filepath.Join(filepath.Dir(config), file)
 }
 
 func sealedBackend(filename string) (*carbon.App, error) {
