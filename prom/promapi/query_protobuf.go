@@ -171,8 +171,8 @@ func appendProtoInt(b []byte, n protowire.Number, v int64) []byte {
 }
 
 func appendProtoFloat(b []byte, n protowire.Number, v float64) []byte {
-	if v != 0 {
-		b = protowire.AppendFixed64(protowire.AppendTag(b, n, protowire.Fixed64Type), math.Float64bits(v))
+	if bits := math.Float64bits(v); bits != 0 {
+		b = protowire.AppendFixed64(protowire.AppendTag(b, n, protowire.Fixed64Type), bits)
 	}
 	return b
 }
