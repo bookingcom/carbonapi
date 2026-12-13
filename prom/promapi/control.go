@@ -41,7 +41,7 @@ func (a *API) formatQuery(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) formatQueryRoute(w http.ResponseWriter, r *http.Request, frontend bool) {
-	tenant, ok := a.controlTenant(w, r)
+	tenant, ok := a.formatTenantScope(w, r)
 	if !ok {
 		return
 	}
@@ -71,6 +71,14 @@ func (a *API) formatQueryRoute(w http.ResponseWriter, r *http.Request, frontend 
 		return
 	}
 	writeJSON(w, response{Status: "success", Data: parser.Prettify(expr)}, true)
+}
+
+func (a *API) formatTenantScope(w http.ResponseWriter, r *http.Request) (string, bool) {
+	if a.discovery.TenantFederationMaxTenants == 0 {
+		return a.controlTenant(w, r, http.StatusBadRequest)
+	}
+	tenants, ok := a.discoveryTenants(w, r)
+	return strings.Join(tenants, "|"), ok
 }
 
 // Mimir 3.0 parses fill modifiers as unknown function calls. Keep the error

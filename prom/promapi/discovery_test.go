@@ -283,7 +283,8 @@ func TestDiscoveryValidationAndLimits(t *testing.T) {
 		{http.MethodGet, series, url.Values{"match[]": {`{room=~".*"}`}}, 400, `{"status":"error","errorType":"bad_data","error":"invalid parameter \"match[]\": match[] must contain at least one non-empty matcher"}`},
 		{http.MethodGet, "/api/v1/labels", url.Values{"match[]": {`{room!="west"}`}}, 400, `{"status":"error","errorType":"bad_data","error":"match[] must contain at least one non-empty matcher"}`},
 		{http.MethodGet, "/api/v1/labels", url.Values{"start": {"yesterday"}}, 400, `{"status":"error","errorType":"bad_data","error":"invalid parameter \"start\": invalid time value for 'start': cannot parse \"yesterday\" to a valid timestamp"}`},
-		{http.MethodGet, "/api/v1/labels", url.Values{"start": {"2"}, "end": {"1"}}, 400, `{"status":"error","errorType":"bad_data","error":"end before start"}`},
+		{http.MethodGet, "/api/v1/labels", url.Values{"start": {"2"}, "end": {"1"}}, 200, `{"status":"success","data":[]}`},
+		{http.MethodGet, "/prometheus/api/v1/labels", url.Values{"start": {"2"}, "end": {"1"}}, 400, `{"status":"error","errorType":"bad_data","error":"invalid parameter \"end\": end timestamp must not be before start time"}`},
 		{http.MethodPost, "/api/v1/label/room/values", nil, 405, ""},
 		{http.MethodDelete, series, nil, 405, ""},
 	} {
@@ -422,4 +423,73 @@ func TestDiscoveryUserStats(t *testing.T) {
 	broken := discoveryAPI(t, DiscoveryOptions{}, []string{"demo"}, left, peer(`{"ingestionRate":`))
 	expectDiscovery(t, discoveryRequest(broken, http.MethodGet, path, nil, "demo"), 500,
 		`{"status":"error","errorType":"internal","error":"invalid stats backend response"}`)
+}
+
+func TestDiscoveryMalformedForm(t *testing.T) {
+	calls := make(chan discoveryCall, 2)
+	row := discoveryRow{1000, 3000, map[string]string{"__name__": "up", "room": "east"}}
+	store := discoveryStore(t, map[string][]discoveryRow{"demo": {row}}, calls)
+	mux := discoveryAPI(t, DiscoveryOptions{}, []string{"demo"}, store)
+	const success = `{"status":"success","data":["__name__","room"]}`
+	const badEscape = `invalid URL escape \"%zz\"`
+	for _, tc := range []struct {
+		method, path string
+		want         string
+		status       int
+	}{
+		{http.MethodGet, "/api/v1/labels", success, 200},
+		{http.MethodPost, "/api/v1/labels", success, 200},
+		{http.MethodGet, "/api/v1/series", `{"status":"error","errorType":"bad_data","error":"error parsing form values: ` + badEscape + `"}`, 400},
+		{http.MethodPost, "/prometheus/api/v1/labels", `{"status":"error","errorType":"bad_data","error":"` + badEscape + `"}`, 400},
+	} {
+		const form = "match%5B%5D=up&ignored=%zz"
+		var r *http.Request
+		if tc.method == http.MethodPost {
+			r = httptest.NewRequest(tc.method, "/metrics"+tc.path, strings.NewReader(form))
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		} else {
+			r = httptest.NewRequest(tc.method, "/metrics"+tc.path+"?"+form, nil)
+		}
+		r.Header.Set(TenantHeader, "demo")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		expectDiscovery(t, w, tc.status, tc.want)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("got %d backend reads, want 2 direct label reads", len(calls))
+	}
+}
+
+func TestDiscoverySeriesDelete(t *testing.T) {
+	const unsupported = `{"status":"error","errorType":"internal","error":"not implemented"}`
+	for _, tc := range []struct {
+		name, scope, body string
+		frontendOnly      bool
+		status            int
+	}{
+		{"default method rejection", "demo", "", false, http.StatusMethodNotAllowed},
+		{"unsupported", "demo", unsupported, true, http.StatusInternalServerError},
+		{"authorized federation", "team|demo", unsupported, true, http.StatusInternalServerError},
+		{"missing scope", "", "no org id\n", true, http.StatusUnauthorized},
+		{"unlisted scope", "demo|denied", `{"status":"error","errorType":"unauthorized","error":"tenant is not authorized"}`, true, http.StatusUnauthorized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api, err := newWithBackends([]string{"demo", "team"}, 0, DiscoveryOptions{TenantFederationMaxTenants: 2},
+				QueryLimits{}, FrontendOptions{FrontendOnlyControl: tc.frontendOnly}, func() ([]backend, error) { return nil, nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			mux := http.NewServeMux()
+			api.RegisterDiscovery(mux, "")
+			for _, prefix := range []string{"", "/prometheus"} {
+				r := httptest.NewRequest(http.MethodDelete, prefix+"/api/v1/series", nil)
+				if tc.scope != "" {
+					r.Header.Set(TenantHeader, tc.scope)
+				}
+				w := httptest.NewRecorder()
+				mux.ServeHTTP(w, r)
+				expectDiscovery(t, w, tc.status, tc.body)
+			}
+		})
+	}
 }

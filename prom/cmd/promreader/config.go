@@ -24,11 +24,12 @@ type backendGroupConfig struct {
 }
 
 type readerConfig struct {
-	Listen        string
-	Prefix        string
-	BackendMode   string               `mapstructure:"backend_mode"`
-	BackendGroups []backendGroupConfig `mapstructure:"backend_groups"`
-	Prometheus    struct {
+	Listen          string
+	Prefix          string
+	BackendMode     string               `mapstructure:"backend_mode"`
+	BackendGroups   []backendGroupConfig `mapstructure:"backend_groups"`
+	OperatorMetrics bool                 `mapstructure:"operator_metrics"`
+	Prometheus      struct {
 		AllowedTenants           []string      `mapstructure:"allowed_tenants"`
 		SplitQueriesByInterval   time.Duration `mapstructure:"split_queries_by_interval"`
 		promapi.DiscoveryOptions `mapstructure:",squash"`

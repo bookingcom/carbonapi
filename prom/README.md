@@ -73,6 +73,36 @@ that the frontend is listening. Manage reader readiness independently.
 Omitting `backend_mode` selects the composite. The `-inproc-backend` flag is
 required for the composite and rejected in HTTP mode.
 
+For a Mimir frontend route profile, set these options in the same file.
+
+```yaml
+operator_metrics: true
+prometheus:
+  frontend_only_control: true
+  cardinality_analysis_enabled: true
+  build_info:
+    application: Grafana Mimir
+    version: '3.0.1'
+    revision: ded396d5
+    branch: HEAD
+    go_version: go1.25.4
+    features:
+      ruler_config_api: 'true'
+      alertmanager_config_api: 'true'
+      query_sharding: 'false'
+      federated_rules: 'false'
+```
+
+With `frontend_only_control`, clients use
+`/prometheus/api/v1/format_query` and `/prometheus/api/v1/cardinality/*`.
+Their bare `/api/v1/` aliases return 404. Both series mounts return the
+reference unsupported-operation error for an authorized `DELETE` request.
+The public build-info response uses the configured identity and feature strings from the reference deployment.
+When `operator_metrics` is enabled, `GET /metrics` reports the running reader,
+Go toolchain, Prometheus module and go-carbon module in
+`promreader_build_info`. Keep that endpoint on the operator-facing gateway
+allowlist. The optional listener path prefix also applies to `/metrics`.
+
 Strict `promreader` keeps up to 1,024 parsed expressions with an 8 MiB
 estimated memory budget. Each evaluation gets its own tree. To override
 the budget, set both `prometheus.parse_cache.max_entries` and
