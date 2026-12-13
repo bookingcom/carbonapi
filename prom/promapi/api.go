@@ -181,7 +181,7 @@ func (a *API) queryInstant(w http.ResponseWriter, r *http.Request, tenant string
 		writeInvalidParam(w, "query", err)
 		return
 	}
-	q := queryable{tenant: tenant, backends: a.backends, limits: a.limits}
+	q := queryable{tenant: tenant, backends: a.backends, limits: a.limits, instant: true}
 	query, err := a.engine.NewInstantQuery(ctx, q, opts, expression, ts)
 	if err != nil {
 		writeInvalidParam(w, "query", err)

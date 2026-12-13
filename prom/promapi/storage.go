@@ -26,6 +26,7 @@ type queryable struct {
 	backends        []backend
 	splitBudget     *rangeSplitBudget
 	limits          QueryLimits
+	instant         bool
 	remoteRead      bool
 	readXOR         bool
 	readSamplesLeft *int
@@ -229,6 +230,7 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 		case alignedStart == nil:
 			err = b.selectSeries(ctx, req, func(in promwire.Series) error { return visit(in, false) })
 		default:
+			req.KeepSourceSeries = q.instant
 			err = b.selectWithDemand(ctx, req, *alignedStart, declinedRange, visit)
 		}
 		if err != nil {

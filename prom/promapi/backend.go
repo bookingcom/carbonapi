@@ -145,10 +145,21 @@ func (b backend) applySelectCapabilities(legacy promwire.SelectRequest, alignedS
 
 func (b backend) selectWithDemand(ctx context.Context, legacy promwire.SelectRequest, alignedStart int64, declinedRange selectCapabilities, visit func(promwire.Series, bool) error) error {
 	read := func(req promwire.SelectRequest, required selectCapabilities) error {
+		var keepSourceSeries bool
 		decode := selectDecoder(req, func(series promwire.Series) error {
-			return visit(series, required&selectSourceSeries != 0)
+			return visit(series, keepSourceSeries)
 		})
-		return b.readSelectWithCapabilities(ctx, selectPath, req, decode, selectAllCapabilities&^declinedRange, required, nil)
+		learn := selectAllCapabilities &^ declinedRange
+		if legacy.KeepSourceSeries {
+			// Instant aggregation can observe sample-less inputs on the
+			// first fetch. The echo confirms this request, not future ones.
+			learn &^= selectSourceSeries
+			required &^= selectSourceSeries
+		}
+		return b.readSelectWithCapabilities(ctx, selectPath, req, decode, learn, required, func(header http.Header) error {
+			keepSourceSeries = req.KeepSourceSeries && advertisedSelectCapabilities(header)&selectSourceSeries != 0
+			return nil
+		})
 	}
 	if declinedRange != 0 {
 		// Use raw bounds and leave the range capability unchanged by
