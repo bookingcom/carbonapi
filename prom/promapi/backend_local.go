@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/bookingcom/carbonapi/prom/promapi/internal/promwire"
@@ -55,8 +56,32 @@ func NewWithBackendTransport(address string, transport http.RoundTripper, tenant
 		}
 		client := &http.Client{
 			Transport:     transport,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+			CheckRedirect: rejectBackendRedirect,
 		}
 		return []backend{newBackend(address, client, 0)}, nil
 	})
+}
+
+func rejectBackendRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+func (b backend) do(req *http.Request) (*http.Response, error) {
+	resp, err := b.client.Do(req)
+	if err == nil {
+		return resp, nil
+	}
+	if _, ok := b.client.Transport.(*httpsBackendTransport); !ok {
+		return resp, err
+	}
+	// The client wraps transport failures in url.Error, which prints the URL.
+	// Only return the safe causes produced by the approved transport.
+	if failure, ok := err.(*url.Error); ok {
+		switch failure.Err {
+		case errBackendRequest, errBackendRedirect, errBackendOversize, errBackendNotListed:
+			return nil, failure.Err
+		}
+	}
+	if ctxErr := req.Context().Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	return nil, errBackendRequest
 }

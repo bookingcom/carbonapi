@@ -226,7 +226,7 @@ func (b backend) readSelectWithCapabilities(ctx context.Context, path string, re
 			reads.record(b.cacheIndex, req, version)
 		}()
 	}
-	resp, err := b.client.Do(r)
+	resp, err := b.do(r)
 	if err != nil {
 		return err
 	}

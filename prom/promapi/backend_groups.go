@@ -1,5 +1,3 @@
-//go:build !promreader
-
 package promapi
 
 import (
@@ -27,9 +25,13 @@ func selectBackends(urls []string, groups []BackendGroup) ([]backend, error) {
 		if !ok {
 			continue
 		}
-		client := *provider.PrometheusHTTPClient()
+		provided := provider.PrometheusHTTPClient()
+		if provided == nil {
+			continue
+		}
+		client := *provided
 		// Tenant headers and request bodies belong to the configured endpoint.
-		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client.CheckRedirect = rejectBackendRedirect
 		for _, address := range group.Backends() {
 			key := strings.TrimRight(address, "/")
 			if _, ok := clients[key]; ok {
@@ -40,14 +42,14 @@ func selectBackends(urls []string, groups []BackendGroup) ([]backend, error) {
 		}
 	}
 	backends := make([]backend, 0, len(urls))
-	for _, address := range urls {
+	for i, address := range urls {
 		base := strings.TrimRight(address, "/")
 		client, ok := clients[base]
 		if !ok {
-			return nil, fmt.Errorf("prometheus backend %q is not a configured v2 or v3 upstream", base)
+			return nil, fmt.Errorf("prometheus backend %d is outside the configured upstream groups", i+1)
 		}
 		if client == nil {
-			return nil, fmt.Errorf("prometheus backend %q matches multiple upstreams", base)
+			return nil, fmt.Errorf("prometheus backend %d matches multiple upstream groups", i+1)
 		}
 		backends = append(backends, newBackend(base, client, len(backends)))
 	}

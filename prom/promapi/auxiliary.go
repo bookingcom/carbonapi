@@ -59,7 +59,7 @@ func (b backend) readAuxiliary(ctx context.Context, path, tenant string, body []
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set(TenantHeader, tenant)
 	req.Header["Idempotency-Key"] = nil
-	resp, err := b.client.Do(req)
+	resp, err := b.do(req)
 	if err != nil {
 		return out, err
 	}

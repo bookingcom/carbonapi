@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -77,7 +79,7 @@ func TestReaderConfig(t *testing.T) {
 	const valid = "listen: '127.0.0.1:0'\nprefix: /metrics\nprometheus:\n  allowed_tenants: [example.team]\n"
 	for _, tc := range []struct{ name, content, want string }{
 		{"valid", valid + "  engine: strict\n  query_timeout: 2s\n  split_queries_by_interval: 24h\n", ""},
-		{"unknown key", valid + "  backends: ['http://localhost']\n", "backends"},
+		{"unknown key", valid + "  backends: ['http://localhost']\n", "unknown fields"},
 		{"duration", valid + "  query_timeout: invalid\n", "invalid"},
 		{"prefix", strings.Replace(valid, "/metrics", "/{name}", 1), "prefix"},
 		{"tenant", strings.Replace(valid, fixtureTenant, "a|b", 1), "invalid tenant"},
@@ -266,6 +268,29 @@ func TestSelectHTTPDifferential(t *testing.T) {
 			referenceAPI.RegisterQueries(reference, cfg.Prefix)
 			referenceAPI.RegisterDiscovery(reference, cfg.Prefix)
 			referenceAPI.RegisterControl(reference, cfg.Prefix)
+
+			sealedURL, err := url.Parse(base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tlsBackend := httptest.NewTLSServer(httputil.NewSingleHostReverseProxy(sealedURL))
+			t.Cleanup(tlsBackend.Close)
+			dir := t.TempDir()
+			writeConfig(t, dir, "ca.pem", string(pem.EncodeToMemory(&pem.Block{
+				Type: "CERTIFICATE", Bytes: tlsBackend.Certificate().Raw,
+			})))
+			tlsReader := writeConfig(t, dir, "https.yaml", frontend+
+				fmt.Sprintf("backend_mode: http\nbackend_groups:\n  - backends: [%q]\n    ca_file: ca.pem\n", tlsBackend.URL))
+			tlsConfig, err := loadConfig(tlsReader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			httpsAPI, closeHTTPS, err := openBackend(tlsConfig, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { closeHTTPS(true) })
+			https := readerHandler(httpsAPI, tlsConfig.Prefix)
 			for _, tc := range []struct {
 				name, path, tenant, encoding, marker string
 				status                               int
@@ -299,6 +324,11 @@ func TestSelectHTTPDifferential(t *testing.T) {
 					}
 					before, beforeOffers, beforeEvaluated := typed, offers, evaluated
 					got, want := request(candidate), request(reference)
+					crossed := request(https)
+					if crossed.Code != want.Code || !bytes.Equal(crossed.Body.Bytes(), want.Body.Bytes()) ||
+						crossed.Header().Get("Content-Encoding") != want.Header().Get("Content-Encoding") {
+						t.Fatalf("HTTPS %d %q, wire %d %q", crossed.Code, crossed.Body, want.Code, want.Body)
+					}
 					route := routeOther
 					if evaluated > beforeEvaluated {
 						route = routeEvaluated
@@ -314,31 +344,44 @@ func TestSelectHTTPDifferential(t *testing.T) {
 					}
 				})
 			}
-			t.Run("streamed XOR", func(t *testing.T) {
-				raw, err := (&prompb.ReadRequest{
-					Queries: []*prompb.Query{{StartTimestampMs: 1, EndTimestampMs: 11,
-						Matchers: []*prompb.LabelMatcher{{Name: "__name__", Value: "gamma"}}}},
-					AcceptedResponseTypes: []prompb.ReadRequest_ResponseType{prompb.ReadRequest_STREAMED_XOR_CHUNKS},
-				}).Marshal()
-				if err != nil {
-					t.Fatal(err)
-				}
-				read := func(h http.Handler) *httptest.ResponseRecorder {
-					r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, cfg.Prefix+"/api/v1/read",
-						bytes.NewReader(snappy.Encode(nil, raw)))
-					r.Header.Set(promapi.TenantHeader, fixtureTenant)
-					r.Header.Set("Content-Encoding", "snappy")
-					w := httptest.NewRecorder()
-					h.ServeHTTP(w, r)
-					return w
-				}
-				before := chunkReads
-				got, want := read(candidate), read(reference)
-				if got.Code != 200 || got.Code != want.Code || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) ||
-					got.Header().Get("Content-Type") != want.Header().Get("Content-Type") || chunkReads <= before {
-					t.Fatalf("typed remote read %d %x (%d chunk reads), wire %d %x", got.Code, got.Body, chunkReads-before, want.Code, want.Body)
-				}
-			})
+			for _, tc := range []struct {
+				name, path string
+				response   prompb.ReadRequest_ResponseType
+			}{
+				{"streamed XOR", "/api/v1/read", prompb.ReadRequest_STREAMED_XOR_CHUNKS},
+				{"sample remote read", "/api/v1/read", prompb.ReadRequest_SAMPLES},
+				{"frontend sample remote read", "/prometheus/api/v1/read", prompb.ReadRequest_SAMPLES},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					raw, err := (&prompb.ReadRequest{
+						Queries: []*prompb.Query{{StartTimestampMs: 1, EndTimestampMs: 11,
+							Matchers: []*prompb.LabelMatcher{{Name: "__name__", Value: "gamma"}}}},
+						AcceptedResponseTypes: []prompb.ReadRequest_ResponseType{tc.response},
+					}).Marshal()
+					if err != nil {
+						t.Fatal(err)
+					}
+					read := func(h http.Handler) *httptest.ResponseRecorder {
+						r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, cfg.Prefix+tc.path,
+							bytes.NewReader(snappy.Encode(nil, raw)))
+						r.Header.Set(promapi.TenantHeader, fixtureTenant)
+						r.Header.Set("Content-Encoding", "snappy")
+						w := httptest.NewRecorder()
+						h.ServeHTTP(w, r)
+						return w
+					}
+					before := chunkReads
+					got, want, crossed := read(candidate), read(reference), read(https)
+					if got.Code != 200 || got.Code != want.Code || got.Code != crossed.Code ||
+						!bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) || !bytes.Equal(got.Body.Bytes(), crossed.Body.Bytes()) ||
+						got.Header().Get("Content-Type") != want.Header().Get("Content-Type") ||
+						got.Header().Get("Content-Type") != crossed.Header().Get("Content-Type") ||
+						tc.response == prompb.ReadRequest_STREAMED_XOR_CHUNKS && chunkReads <= before {
+						t.Fatalf("remote read typed %d %x (%d chunk reads), wire %d %x, HTTPS %d %x",
+							got.Code, got.Body, chunkReads-before, want.Code, want.Body, crossed.Code, crossed.Body)
+					}
+				})
+			}
 		})
 	}
 }
