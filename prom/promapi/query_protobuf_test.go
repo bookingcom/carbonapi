@@ -2,6 +2,7 @@ package promapi
 
 import (
 	"encoding/hex"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -22,6 +23,7 @@ func TestMimirQueryProtobuf(t *testing.T) {
 	}{
 		{"ruler form", "query", "vector(1)", "1", offer, mimirQueryProtobuf, "08012a0e0a0c11000000000000f03f18e807", 200},
 		{"quality", "query", "vector(1)", "1", "application/json;q=0.1," + mimirQueryProtobuf + ";q=0.8", mimirQueryProtobuf, "08012a0e0a0c11000000000000f03f18e807", 200},
+		{"negative-zero probe", "query", "vector(-1 / Inf)", "1", offer, mimirQueryProtobuf, "08012a0e0a0c11000000000000008018e807", 200},
 		{"labels", "query", `label_replace(vector(-2), "route", "é<&", "__name__", ".*")`, "-0.030", offer, mimirQueryProtobuf, "08012a230a210a05726f7574650a04c3a93c261100000000000000c018e2ffffffffffffffff01", 200},
 		{"scalar", "query", "1/3", "1", offer, mimirQueryProtobuf, "0801320c09555555555555d53f10e807", 200},
 		{"string", "query", `"route é<&"`, "2", offer, mimirQueryProtobuf, "0801220f0a0a726f75746520c3a93c2610d00f", 200},
@@ -71,5 +73,21 @@ func TestMimirQueryHistogramProtobuf(t *testing.T) {
 	got := marshalQueryProtobuf(value, nil, nil)
 	if hex.EncodeToString(got) != want {
 		t.Fatalf("got %x, want %s", got, want)
+	}
+}
+
+func TestMimirQueryProtobufFloatBits(t *testing.T) {
+	for _, tc := range []struct {
+		bits uint64
+		want string
+	}{
+		{0, "08013200"},
+		{1 << 63, "08013209090000000000000080"},
+		{0x7ff0000000000002, "0801320909020000000000f07f"},
+	} {
+		got := marshalQueryProtobuf(promql.Scalar{V: math.Float64frombits(tc.bits)}, nil, nil)
+		if hex.EncodeToString(got) != tc.want {
+			t.Errorf("bits %#016x: got %x, want %s", tc.bits, got, tc.want)
+		}
 	}
 }
