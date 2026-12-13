@@ -6,9 +6,12 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/prometheus/prometheus/model/labels"
+	"github.com/prometheus/prometheus/promql"
 	"github.com/prometheus/prometheus/promql/parser"
 )
 
@@ -73,7 +76,47 @@ func (a *API) evaluateRange(w http.ResponseWriter, r *http.Request, tenant strin
 	if !split {
 		result = a.evalRangeExtent(ctx, q, query, expression, cache, frontend)
 	}
+	// Mimir's split/cache middleware merges even a single query extent.
+	if frontend && (a.splitInterval > 0 || a.resultsCache != nil) {
+		if matrix, ok := result.Value.(promql.Matrix); ok {
+			sortFrontendMatrix(matrix)
+		}
+	}
 	a.writeQueryResult(w, result, expression, limit, format, frontend, frontend && !split, strictAnnotationExpr(query))
+}
+
+func sortFrontendMatrix(matrix promql.Matrix) {
+	if len(matrix) < 2 {
+		return
+	}
+	type keyedSeries struct {
+		key    string
+		series promql.Series
+	}
+	ordered := make([]keyedSeries, len(matrix))
+	for i, series := range matrix {
+		ordered[i] = keyedSeries{key: mimirLabelKey(series.Metric), series: series}
+	}
+	slices.SortFunc(ordered, func(a, b keyedSeries) int {
+		return strings.Compare(a.key, b.key)
+	})
+	for i, item := range ordered {
+		matrix[i] = item.series
+	}
+}
+
+// Mimir sorts encoded label sets in the frontend matrix merge and the
+// distributor exemplar response. A separator sorts after any UTF-8 byte in
+// a label, so this order can differ from labels.Compare for label prefixes.
+func mimirLabelKey(ls labels.Labels) string {
+	var b []byte
+	ls.Range(func(l labels.Label) {
+		b = append(b, 0xff)
+		b = append(b, l.Name...)
+		b = append(b, 0xff)
+		b = append(b, l.Value...)
+	})
+	return string(b)
 }
 
 func rangeParams(form url.Values, frontend bool) (time.Time, time.Time, time.Duration, error) {

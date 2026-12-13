@@ -169,7 +169,7 @@ func (a *API) queryExemplars(w http.ResponseWriter, r *http.Request) {
 	bySeries := make(map[string]int)
 	for _, ts := range result.Timeseries {
 		ls := protoLabels(ts.Labels)
-		key := mimirExemplarKey(ls)
+		key := mimirLabelKey(ls)
 		i, ok := bySeries[key]
 		if !ok {
 			i = len(out)
@@ -326,17 +326,4 @@ func parseExemplarTime(s string, def time.Time) (time.Time, error) {
 		return t, nil
 	}
 	return time.Time{}, fmt.Errorf("cannot parse %q to a valid timestamp", s)
-}
-
-// Mimir's distributor orders serialized label keys, which can differ from
-// labels.Compare when one label value prefixes another and more labels follow.
-func mimirExemplarKey(ls labels.Labels) string {
-	var b []byte
-	ls.Range(func(l labels.Label) {
-		b = append(b, 0xff)
-		b = append(b, l.Name...)
-		b = append(b, 0xff)
-		b = append(b, l.Value...)
-	})
-	return string(b)
 }
