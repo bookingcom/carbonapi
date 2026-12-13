@@ -22,18 +22,24 @@ import (
 )
 
 type queryable struct {
-	tenant          string
-	backends        []backend
-	splitBudget     *rangeSplitBudget
-	limits          QueryLimits
-	instant         bool
-	remoteRead      bool
-	readXOR         bool
-	readSamplesLeft *int
+	tenant             string
+	sources            []string
+	sourceSeriesLimits map[string]int
+	backends           []backend
+	splitBudget        *rangeSplitBudget
+	limits             QueryLimits
+	instant            bool
+	remoteRead         bool
+	readXOR            bool
+	readSamplesLeft    *int
 }
 
 func (q queryable) Querier(mint, maxt int64) (storage.Querier, error) {
-	return &querier{queryable: q, mint: mint, maxt: maxt}, nil
+	querier := &querier{queryable: q, mint: mint, maxt: maxt}
+	if len(q.sources) > 1 {
+		return federatedQuerier{querier}, nil
+	}
+	return querier, nil
 }
 
 type querier struct {

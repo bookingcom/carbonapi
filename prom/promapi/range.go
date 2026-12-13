@@ -24,7 +24,7 @@ func (a *API) queryRange(w http.ResponseWriter, r *http.Request, frontend bool) 
 	a.serveQuery(w, r, frontend, true)
 }
 
-func (a *API) evaluateRange(w http.ResponseWriter, r *http.Request, tenant string, frontend bool) {
+func (a *API) evaluateRange(w http.ResponseWriter, r *http.Request, q queryable, frontend bool) {
 	limit, ok := queryResultLimits.read(w, r, frontend)
 	if !ok {
 		return
@@ -49,7 +49,6 @@ func (a *API) evaluateRange(w http.ResponseWriter, r *http.Request, tenant strin
 		writeInvalidParam(w, "query", err)
 		return
 	}
-	q := queryable{tenant: tenant, backends: a.backends, limits: a.limits}
 	query, err := a.engine.NewRangeQuery(ctx, q, opts, expression, start, end, step)
 	if err != nil {
 		writeInvalidParam(w, "query", a.rangeExpressionError(expression, err))
@@ -62,13 +61,13 @@ func (a *API) evaluateRange(w http.ResponseWriter, r *http.Request, tenant strin
 		a.writeEvaluationError(w, err)
 		return
 	}
-	release, ok := a.admit(w, ctx, tenant, true)
+	release, ok := a.admit(w, ctx, q.tenant, true)
 	if !ok {
 		return
 	}
 	defer release()
 	format := negotiateQueryFormat(strings.Join(r.Header.Values("Accept"), ","))
-	cache := a.resultsCache != nil && a.limits.MaxEstimatedMemoryConsumptionPerQuery == 0 && a.limits.MaxFetchedChunkBytes == 0 &&
+	cache := len(q.sources) == 0 && a.resultsCache != nil && a.limits.MaxEstimatedMemoryConsumptionPerQuery == 0 && a.limits.MaxFetchedChunkBytes == 0 &&
 		format != queryUnsupported && limit == 0 && (frontend || r.Form.Get("timeout") == "") &&
 		!queryCacheDisabled(r) && cacheableRangeExpression(stmt.Expr)
 	result := a.splitRange(ctx, q, opts, expression, stmt, frontend, cache)

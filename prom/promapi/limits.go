@@ -37,6 +37,15 @@ func (l QueryLimits) Validate() error {
 	return nil
 }
 
+func validateSourceSeriesLimits(limits map[string]int) error {
+	for tenant, limit := range limits {
+		if ValidateTenantID(tenant) != nil || limit < 0 {
+			return errors.New("Prometheus per-tenant fetched-series limits require valid tenant IDs and non-negative limits")
+		}
+	}
+	return nil
+}
+
 func (l QueryLimits) defaults() QueryLimits {
 	if l.Timeout == 0 {
 		l.Timeout = maxQueryTime
@@ -160,6 +169,7 @@ func parseFrontendDiscoveryLimit(s string) (int, error) {
 
 func (a *API) queryOptions(w http.ResponseWriter, r *http.Request, frontend bool) (context.Context, context.CancelFunc, promql.QueryOpts) {
 	timeout := a.limits.Timeout
+	var clientDeadline bool
 	var lookback time.Duration
 	if !frontend {
 		if value := r.Form.Get("timeout"); value != "" {
@@ -168,6 +178,7 @@ func (a *API) queryOptions(w http.ResponseWriter, r *http.Request, frontend bool
 				writeInvalidParam(w, "timeout", err)
 				return nil, nil, nil
 			}
+			clientDeadline = requested < timeout
 			timeout = min(timeout, requested)
 		}
 		if value := r.Form.Get("lookback_delta"); value != "" {
@@ -188,6 +199,12 @@ func (a *API) queryOptions(w http.ResponseWriter, r *http.Request, frontend bool
 		return nil, nil, nil
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
+	// A direct caller's deadline can expire before query evaluation starts.
+	if clientDeadline && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		cancel()
+		writeInvalidParam(w, "query", context.DeadlineExceeded)
+		return nil, nil, nil
+	}
 	var opts promql.QueryOpts = promql.NewPrometheusQueryOpts(false, lookback)
 	if a.limits.MaxEstimatedMemoryConsumptionPerQuery > 0 {
 		opts = promql.WithEstimatedMemoryLimit(opts, uint64(a.limits.MaxEstimatedMemoryConsumptionPerQuery))
@@ -204,21 +221,32 @@ func (a *API) writeEvaluationError(w http.ResponseWriter, err error) {
 	var memory promql.ErrEstimatedMemoryLimit
 	var fetched fetchedSeriesLimitError
 	var storeStatus *selectHTTPError
+	var source federatedSelectError
+	sourced := errors.As(err, &source)
+	if sourced {
+		err = source.cause
+	}
+	withSource := func(cause error) error {
+		if sourced {
+			return federatedSelectError{tenant: source.tenant, cause: cause}
+		}
+		return cause
+	}
 	switch {
 	case errors.As(err, &size):
 		writeError(w, http.StatusRequestEntityTooLarge, "too_large_entry", size)
 	case errors.As(err, &gateway):
-		writeQueryError(w, gateway)
+		writeQueryError(w, withSource(gateway))
 	case errors.As(err, &chunkBytes):
-		writeQueryError(w, chunkBytes)
+		writeQueryError(w, withSource(chunkBytes))
 	case errors.As(err, &fetched):
-		writeQueryError(w, fetched)
+		writeQueryError(w, withSource(fetched))
 	case errors.As(err, &limit):
 		kind := "execution"
 		if limit.code == http.StatusBadRequest {
 			kind = "bad_data"
 		}
-		writeError(w, limit.code, kind, limit)
+		writeError(w, limit.code, kind, withSource(limit))
 	case errors.As(err, &storeStatus) && storeStatus.code == http.StatusGatewayTimeout &&
 		storeStatus.message == backendQueryTimeout:
 		writeError(w, http.StatusServiceUnavailable, "timeout", errors.New("query timed out (query_timeout)"))
@@ -227,7 +255,7 @@ func (a *API) writeEvaluationError(w http.ResponseWriter, err error) {
 	case errors.As(err, &memory):
 		writeQueryError(w, estimatedMemoryLimitError(memory.Limit))
 	default:
-		writeQueryError(w, err)
+		writeQueryError(w, withSource(err))
 	}
 }
 
