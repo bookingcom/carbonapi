@@ -19,7 +19,8 @@ import (
 	"github.com/prometheus/prometheus/promql/parser"
 )
 
-// DiscoveryOptions controls the discovery routes. Each zero value disables its control.
+// DiscoveryOptions controls discovery and the shared tenant federation cap.
+// Each zero value disables its control.
 type DiscoveryOptions struct {
 	MaxQueryLookback           time.Duration `mapstructure:"max_query_lookback"`
 	MaxSeriesQueryLimit        int           `mapstructure:"max_series_query_limit"`
@@ -55,9 +56,10 @@ const (
 )
 
 type discoveryQuery struct {
-	start, end int64
-	selectors  [][]*labels.Matcher
-	tenants    []string
+	start, end    int64
+	selectors     [][]*labels.Matcher
+	tenants       []string
+	selectorUnion bool
 }
 
 // RegisterDiscovery mounts discovery at the direct and Prometheus-prefixed
@@ -152,7 +154,10 @@ func (a *API) discover(w http.ResponseWriter, r *http.Request, path string, fron
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
-	q := discoveryQuery{start: start.UnixMilli(), end: end.UnixMilli(), selectors: selectors, tenants: tenants}
+	q := discoveryQuery{
+		start: start.UnixMilli(), end: end.UnixMilli(), selectors: selectors, tenants: tenants,
+		selectorUnion: len(values) > 1,
+	}
 	if window := a.discovery.MaxQueryLookback; window > 0 {
 		q.start = max(q.start, time.Now().Add(-window).UnixMilli())
 	}
@@ -302,7 +307,9 @@ func (a *API) writeSeries(w http.ResponseWriter, ctx context.Context, q discover
 
 func (a *API) writeLabels(w http.ResponseWriter, ctx context.Context, q discoveryQuery, path, name string, limit int) {
 	set := make(map[string]struct{})
+	var duplicateOriginal bool
 	err := a.forEachDiscoveryRequest(ctx, q, func(req promwire.SelectRequest) error {
+		var hasTenant, hasOriginal bool
 		req.Label = name
 		if req.FederatedDiscovery {
 			switch name {
@@ -316,8 +323,14 @@ func (a *API) writeLabels(w http.ResponseWriter, ctx context.Context, q discover
 		for _, b := range a.backends {
 			err := b.readSelect(ctx, path, req, func(body io.Reader) error {
 				return promwire.ReadLabelResponse(body, func(value string) error {
-					if req.FederatedDiscovery && path == labelNamesPath && value == tenantLabel {
-						value = originalTenantLabel
+					if req.FederatedDiscovery && path == labelNamesPath {
+						switch value {
+						case tenantLabel:
+							hasTenant = true
+							value = originalTenantLabel
+						case originalTenantLabel:
+							hasOriginal = true
+						}
 					}
 					set[value] = struct{}{}
 					return nil
@@ -327,6 +340,7 @@ func (a *API) writeLabels(w http.ResponseWriter, ctx context.Context, q discover
 				return err
 			}
 		}
+		duplicateOriginal = duplicateOriginal || hasTenant && hasOriginal
 		return nil
 	})
 	if err != nil {
@@ -339,6 +353,11 @@ func (a *API) writeLabels(w http.ResponseWriter, ctx context.Context, q discover
 	values := make([]string, 0, len(set))
 	for v := range set {
 		values = append(values, v)
+	}
+	if duplicateOriginal && !q.selectorUnion {
+		// A single lookup renames the reserved label after collecting the
+		// source's names. A union of match[] lookups deduplicates afterwards.
+		values = append(values, originalTenantLabel)
 	}
 	slices.Sort(values)
 	values, truncated := limitDiscovery(values, limit)

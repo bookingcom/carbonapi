@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/http"
 	"strconv"
@@ -35,6 +36,7 @@ type API struct {
 	splitInterval      time.Duration
 	discovery          DiscoveryOptions
 	limits             QueryLimits
+	sourceSeriesLimits map[string]int
 	admission          *queryAdmission
 	coalescer          *queryCoalescer
 	parser             parser.Parser
@@ -55,6 +57,8 @@ type FrontendOptions struct {
 	Cardinality  CardinalityOptions  `mapstructure:",squash"`
 	// Engine selects serial Prometheus, parallel ranges, or strict compatibility.
 	Engine string `mapstructure:"engine"`
+	// SourceMaxFetchedSeries overrides the query-side cap for specific tenants.
+	SourceMaxFetchedSeries map[string]int `mapstructure:"max_fetched_series_per_query_by_tenant"`
 }
 
 func (o FrontendOptions) Validate() error {
@@ -73,6 +77,9 @@ func (o FrontendOptions) Validate() error {
 		return err
 	}
 	if err := o.ResultsCache.Validate(); err != nil {
+		return err
+	}
+	if err := validateSourceSeriesLimits(o.SourceMaxFetchedSeries); err != nil {
 		return err
 	}
 	return o.Cardinality.Validate()
@@ -118,7 +125,8 @@ func newWithBackends(tenants []string, splitInterval time.Duration, discovery Di
 	})
 	return &API{
 		engine: engine, backends: backends, tenants: allowed, splitInterval: splitInterval, discovery: discovery, limits: limits,
-		admission: newQueryAdmission(frontend.Admission), coalescer: newQueryCoalescer(frontend.Coalesce), parser: p,
+		sourceSeriesLimits: maps.Clone(frontend.SourceMaxFetchedSeries),
+		admission:          newQueryAdmission(frontend.Admission), coalescer: newQueryCoalescer(frontend.Coalesce), parser: p,
 		resultsCache: newResultsCache(frontend.ResultsCache), engineMode: frontend.Engine,
 		buildInfo: frontend.BuildInfo.defaults(), cardinalityOptions: frontend.Cardinality.defaults(),
 	}, nil
@@ -134,10 +142,27 @@ func (a *API) query(w http.ResponseWriter, r *http.Request, frontend bool) {
 }
 
 func (a *API) serveQuery(w http.ResponseWriter, r *http.Request, frontend, ranged bool) {
-	tenant, ok := a.parseQueryForm(w, r)
-	if !ok {
+	if !queryMethodAllowed(w, r) {
 		return
 	}
+	tenant, allowed := a.authorizedTenant(r)
+	var sources []string
+	if !allowed {
+		ids, ok := a.federationTenants(w, r)
+		if !ok {
+			return
+		}
+		tenant = ids[0]
+		if len(ids) > 1 {
+			sources = ids
+			tenant = strings.Join(ids, "|")
+		}
+	}
+	if !parsePrometheusForm(w, r) {
+		return
+	}
+	q := queryable{tenant: tenant, sources: sources, backends: a.backends, limits: a.limits,
+		sourceSeriesLimits: a.sourceSeriesLimits}.forTenant(tenant)
 	query := a.queryInstant
 	if ranged {
 		query = a.evaluateRange
@@ -145,7 +170,7 @@ func (a *API) serveQuery(w http.ResponseWriter, r *http.Request, frontend, range
 	if a.coalescer != nil && r.Context().Err() == nil && a.limits.validateExpressionSize(r.Form.Get("query")) == nil {
 		if key, ok := queryCoalesceKey(r, tenant, frontend, ranged); ok {
 			err := a.coalescer.serve(w, r, key, func(w http.ResponseWriter, r *http.Request) {
-				query(w, r, tenant, frontend)
+				query(w, r, q, frontend)
 			})
 			if err != nil {
 				writeQueryError(w, err)
@@ -153,10 +178,10 @@ func (a *API) serveQuery(w http.ResponseWriter, r *http.Request, frontend, range
 			return
 		}
 	}
-	query(w, r, tenant, frontend)
+	query(w, r, q, frontend)
 }
 
-func (a *API) queryInstant(w http.ResponseWriter, r *http.Request, tenant string, frontend bool) {
+func (a *API) queryInstant(w http.ResponseWriter, r *http.Request, q queryable, frontend bool) {
 	limit, ok := queryResultLimits.read(w, r, frontend)
 	if !ok {
 		return
@@ -181,7 +206,7 @@ func (a *API) queryInstant(w http.ResponseWriter, r *http.Request, tenant string
 		writeInvalidParam(w, "query", err)
 		return
 	}
-	q := queryable{tenant: tenant, backends: a.backends, limits: a.limits, instant: true}
+	q.instant = true
 	query, err := a.engine.NewInstantQuery(ctx, q, opts, expression, ts)
 	if err != nil {
 		writeInvalidParam(w, "query", err)
@@ -192,7 +217,7 @@ func (a *API) queryInstant(w http.ResponseWriter, r *http.Request, tenant string
 		a.writeEvaluationError(w, err)
 		return
 	}
-	release, ok := a.admit(w, ctx, tenant, true)
+	release, ok := a.admit(w, ctx, q.tenant, true)
 	if !ok {
 		return
 	}
@@ -202,9 +227,7 @@ func (a *API) queryInstant(w http.ResponseWriter, r *http.Request, tenant string
 }
 
 func (a *API) parseQueryForm(w http.ResponseWriter, r *http.Request) (string, bool) {
-	if r.Method != http.MethodGet && r.Method != http.MethodPost {
-		w.Header().Set("Allow", "GET, POST")
-		w.WriteHeader(http.StatusMethodNotAllowed)
+	if !queryMethodAllowed(w, r) {
 		return "", false
 	}
 	tenant, ok := a.authorizedTenant(r)
@@ -213,6 +236,15 @@ func (a *API) parseQueryForm(w http.ResponseWriter, r *http.Request) (string, bo
 		return "", false
 	}
 	return tenant, parsePrometheusForm(w, r)
+}
+
+func queryMethodAllowed(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		w.Header().Set("Allow", "GET, POST")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return false
+	}
+	return true
 }
 
 func parsePrometheusForm(w http.ResponseWriter, r *http.Request) bool {

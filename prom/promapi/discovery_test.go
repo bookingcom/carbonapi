@@ -105,8 +105,8 @@ func decodeDiscoveryCall(r *http.Request) (discoveryCall, error) {
 	if r.Method != http.MethodPost || r.Header.Get("Content-Type") != promwire.ContentType || tenant != out.tenant || version != 1 {
 		return out, fmt.Errorf("invalid method, tenant or protocol version")
 	}
-	if (out.path == "/prom/v1/select") != (out.labelsOnly && function == "series") {
-		return out, fmt.Errorf("invalid discovery selector mode %v %q", out.labelsOnly, function)
+	if out.labelsOnly != (function == "series") {
+		return out, fmt.Errorf("invalid labels-only selector mode %v %q", out.labelsOnly, function)
 	}
 	return out, nil
 }
@@ -115,6 +115,9 @@ func discoveryStore(t *testing.T, data map[string][]discoveryRow, calls chan<- d
 	t.Helper()
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		call, err := decodeDiscoveryCall(r)
+		if err == nil && (call.path == "/prom/v1/select") != call.labelsOnly {
+			err = fmt.Errorf("invalid discovery path and selector mode: %+v", call)
+		}
 		if err != nil {
 			t.Errorf("decode backend lookup: %v", err)
 			w.WriteHeader(http.StatusBadRequest)
@@ -298,7 +301,10 @@ func TestDiscoveryValidationAndLimits(t *testing.T) {
 }
 
 func TestDiscoveryFederationAuthorizesBeforeReads(t *testing.T) {
-	example := map[string]string{"__name__": "demo_temperature_celsius", "room": "east", "__tenant_id__": "local"}
+	example := map[string]string{
+		"__name__": "demo_temperature_celsius", "room": "east",
+		"__tenant_id__": "local", "original___tenant_id__": "stored",
+	}
 	calls := make(chan discoveryCall, 16)
 	store := discoveryStore(t, map[string][]discoveryRow{
 		"demo": {{1000, 2000, example}}, "team": {{1000, 2000, example}}, "another": {{1000, 2000, example}},
@@ -309,12 +315,13 @@ func TestDiscoveryFederationAuthorizesBeforeReads(t *testing.T) {
 	const unauthorized = `{"status":"error","errorType":"unauthorized","error":"tenant is not authorized"}`
 	form := url.Values{"match[]": {"demo_temperature_celsius"}}
 	expectDiscovery(t, discoveryRequest(noScope, http.MethodGet, series, form, "demo|team"), 401, unauthorized)
-	for _, scope := range [][]string{nil, {"demo|outside"}, {"demo|"}, {"demo", "team"}, {"demo,team"}} {
+	for _, scope := range [][]string{{"demo|outside"}, {"demo|"}, {"demo", "team"}} {
 		expectDiscovery(t, discoveryRequest(mux, http.MethodGet, series, form, scope...), 401, unauthorized)
 	}
+	expectDiscovery(t, discoveryRequest(mux, http.MethodGet, series, form), 401, "no org id\n")
+	expectDiscovery(t, discoveryRequest(mux, http.MethodGet, series, form, "demo,team"), 401, "tenant ID 'demo,team' contains unsupported character ','\n")
 	expectDiscovery(t, discoveryRequest(mux, http.MethodGet, series, form, "demo|team|another"), 422,
-		`{"status":"error","errorType":"execution","error":"too many tenant IDs present in the request. max: 2 actual: 3"}`)
-	expectDiscovery(t, discoveryRequest(mux, http.MethodGet, "/api/v1/query", url.Values{"query": {"1"}}, "demo|team"), 401, unauthorized)
+		"too many tenant IDs present in the request. max: 2 actual: 3\n")
 	expectDiscovery(t, discoveryRequest(mux, http.MethodGet, "/api/v1/user_stats", nil, "demo|team"), 401, unauthorized)
 	if len(calls) != 0 {
 		t.Fatal("unauthorized or oversized scope reached a backend")
@@ -338,6 +345,9 @@ func TestDiscoveryFederationAuthorizesBeforeReads(t *testing.T) {
 		t.Fatal("virtual label values read from the backend")
 	}
 	expectDiscovery(t, discoveryRequest(mux, http.MethodGet, "/api/v1/labels", nil, "team|demo"), 200,
+		`{"status":"success","data":["__name__","__tenant_id__","original___tenant_id__","original___tenant_id__","room"]}`)
+	multi := url.Values{"match[]": {"demo_temperature_celsius", `{room="east"}`}}
+	expectDiscovery(t, discoveryRequest(mux, http.MethodGet, "/api/v1/labels", multi, "team|demo"), 200,
 		`{"status":"success","data":["__name__","__tenant_id__","original___tenant_id__","room"]}`)
 	expectDiscovery(t, discoveryRequest(mux, http.MethodGet, "/api/v1/label/original___tenant_id__/values", nil, "team|demo"), 200,
 		`{"status":"success","data":["local"]}`)
