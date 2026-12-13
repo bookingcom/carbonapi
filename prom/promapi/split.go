@@ -133,7 +133,10 @@ func (a *API) splitRange(ctx context.Context, q queryable, opts promql.QueryOpts
 	for _, series := range byMetric {
 		out = append(out, series)
 	}
-	sort.Sort(out) // Use the stock engine's label ordering before applying limit.
+	// The frontend applies its merge order to split and unsplit matrices alike.
+	if !frontend {
+		sort.Sort(out)
+	}
 	return &promql.Result{Value: out}
 }
 
