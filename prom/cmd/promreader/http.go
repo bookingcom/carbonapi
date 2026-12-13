@@ -2,18 +2,61 @@ package main
 
 import (
 	"net/http"
+	"runtime"
+	"runtime/debug"
 
 	"github.com/bookingcom/carbonapi/prom/promapi"
 	"github.com/gorilla/handlers"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-func readerHandler(api *promapi.API, prefix string) http.Handler {
+func readerHandler(api *promapi.API, cfg readerConfig) http.Handler {
 	mux := http.NewServeMux()
+	prefix := cfg.Prefix
 	api.RegisterQueries(mux, prefix)
 	api.RegisterDiscovery(mux, prefix)
 	api.RegisterControl(mux, prefix)
 	mux.HandleFunc("GET "+prefix+"/ready", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})
+	if cfg.OperatorMetrics {
+		mux.Handle("GET "+prefix+"/metrics", buildMetrics())
+	}
 	return handlers.ProxyHeaders(mux)
+}
+
+// Report the running build independently of the compatibility identity.
+func buildMetrics() http.Handler {
+	versions := prometheus.Labels{
+		"version": BuildVersion, "go_version": runtime.Version(),
+		"prometheus_version": "unknown", "go_carbon_version": "unknown",
+	}
+	dependencies := map[string]string{
+		"github.com/prometheus/prometheus": "prometheus_version",
+		"github.com/go-graphite/go-carbon": "go_carbon_version",
+	}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, dep := range info.Deps {
+			label, tracked := dependencies[dep.Path]
+			if !tracked {
+				continue
+			}
+			if dep.Replace != nil {
+				dep = dep.Replace
+			}
+			if dep.Version != "" {
+				versions[label] = dep.Version
+			}
+		}
+	}
+	info := prometheus.NewGauge(prometheus.GaugeOpts{
+		Name:        "promreader_build_info",
+		Help:        "Build information for the reader and its linked dependencies.",
+		ConstLabels: versions,
+	})
+	info.Set(1)
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(info)
+	return promhttp.HandlerFor(registry, promhttp.HandlerOpts{})
 }

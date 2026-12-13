@@ -30,20 +30,21 @@ const (
 
 // API serves the JSON query endpoints with a patched Prometheus engine.
 type API struct {
-	engine             *promql.Engine
-	backends           []backend
-	tenants            map[string]struct{}
-	splitInterval      time.Duration
-	discovery          DiscoveryOptions
-	limits             QueryLimits
-	sourceSeriesLimits map[string]int
-	admission          *queryAdmission
-	coalescer          *queryCoalescer
-	parser             parser.Parser
-	resultsCache       *resultsCache
-	engineMode         string
-	buildInfo          BuildInfo
-	cardinalityOptions CardinalityOptions
+	engine              *promql.Engine
+	backends            []backend
+	tenants             map[string]struct{}
+	splitInterval       time.Duration
+	discovery           DiscoveryOptions
+	limits              QueryLimits
+	sourceSeriesLimits  map[string]int
+	admission           *queryAdmission
+	coalescer           *queryCoalescer
+	parser              parser.Parser
+	resultsCache        *resultsCache
+	engineMode          string
+	buildInfo           BuildInfo
+	cardinalityOptions  CardinalityOptions
+	frontendOnlyControl bool
 }
 
 // FrontendOptions controls optional scheduling and reuse across Prometheus
@@ -55,6 +56,8 @@ type FrontendOptions struct {
 	ResultsCache ResultsCacheOptions `mapstructure:"results_cache"`
 	BuildInfo    BuildInfo           `mapstructure:"build_info"`
 	Cardinality  CardinalityOptions  `mapstructure:",squash"`
+	// FrontendOnlyControl selects the reference control route and method profile.
+	FrontendOnlyControl bool `mapstructure:"frontend_only_control"`
 	// Engine selects serial Prometheus, parallel ranges, or strict compatibility.
 	Engine string `mapstructure:"engine"`
 	// SourceMaxFetchedSeries overrides the query-side cap for specific tenants.
@@ -129,6 +132,7 @@ func newWithBackends(tenants []string, splitInterval time.Duration, discovery Di
 		admission:          newQueryAdmission(frontend.Admission), coalescer: newQueryCoalescer(frontend.Coalesce), parser: p,
 		resultsCache: newResultsCache(frontend.ResultsCache), engineMode: frontend.Engine,
 		buildInfo: frontend.BuildInfo.defaults(), cardinalityOptions: frontend.Cardinality.defaults(),
+		frontendOnlyControl: frontend.FrontendOnlyControl,
 	}, nil
 }
 

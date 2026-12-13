@@ -66,7 +66,7 @@ func run(ctx context.Context, config, backend string) error {
 		}
 		return fmt.Errorf("listen for Prometheus requests: %w", err)
 	}
-	server := &http.Server{Handler: readerHandler(api, cfg.Prefix), ReadHeaderTimeout: 10 * time.Second}
+	server := &http.Server{Handler: readerHandler(api, cfg), ReadHeaderTimeout: 10 * time.Second}
 	errs := make(chan error, 1)
 	go func() { errs <- server.Serve(listener) }()
 	select {

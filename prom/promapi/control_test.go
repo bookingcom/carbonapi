@@ -186,3 +186,72 @@ func TestCardinalityIsScopedAndBounded(t *testing.T) {
 		})
 	}
 }
+
+func TestFrontendOnlyControl(t *testing.T) {
+	back := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, "[]")
+	}
+	mux := controlTestMux(t, FrontendOptions{
+		FrontendOnlyControl: true,
+		Cardinality:         CardinalityOptions{Enabled: true},
+	}, back)
+	const direct = "/api/v1/"
+	const frontend = "/prometheus/api/v1/"
+	for _, tc := range []struct {
+		path string
+		code int
+	}{
+		{direct + "cardinality/label_names", 404},
+		{direct + "format_query?query=up", 404},
+		{frontend + "cardinality/label_names", 200},
+		{frontend + "format_query?query=up", 200},
+		{direct + "status/buildinfo", 200},
+		{frontend + "status/buildinfo", 200},
+		{"/alertmanager/api/v1/status/buildinfo", 200},
+	} {
+		r := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		r.Header.Set(TenantHeader, "demo")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != tc.code || tc.code == 404 && w.Body.String() != "404 page not found\n" {
+			t.Errorf("%s got %d %q, want %d", tc.path, w.Code, w.Body, tc.code)
+		}
+	}
+}
+
+func TestControlRouteScope(t *testing.T) {
+	api, err := newWithBackends([]string{"demo", "team"}, 0, DiscoveryOptions{TenantFederationMaxTenants: 2},
+		QueryLimits{}, FrontendOptions{}, func() ([]backend, error) { return nil, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	api.RegisterQueries(mux, "")
+	api.RegisterControl(mux, "")
+	const formatter = "/prometheus/api/v1/format_query?query=up"
+	const cardinality = "/prometheus/api/v1/cardinality/active_series?selector=up"
+	const buildInfo = "/alertmanager/api/v1/status/buildinfo"
+	for _, tc := range []struct {
+		method, path, scope string
+		status              int
+		body                string
+	}{
+		{http.MethodGet, formatter, "team|demo|team", 200, `{"status":"success","data":"up"}`},
+		{http.MethodGet, formatter, "demo|denied", 401, `{"status":"error","errorType":"unauthorized","error":"tenant is not authorized"}`},
+		{http.MethodGet, formatter, "demo|team|third", 422, "too many tenant IDs present in the request. max: 2 actual: 3\n"},
+		{http.MethodGet, cardinality, "team|demo", 400, "multiple org IDs present\n"},
+		{http.MethodGet, cardinality, "demo|team|third", 422, "too many tenant IDs present in the request. max: 2 actual: 3\n"},
+		{http.MethodGet, cardinality, "demo|.", 401, "tenant ID is '.' or '..'\n"},
+		{http.MethodPost, buildInfo, "team|demo", 401, "multiple org IDs present\n"},
+		{http.MethodPost, buildInfo, "demo|demo", 404, "route not supported by distributor\n"},
+	} {
+		r := httptest.NewRequest(tc.method, tc.path, nil)
+		r.Header.Set(TenantHeader, tc.scope)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		if w.Code != tc.status || w.Body.String() != tc.body {
+			t.Errorf("%s %q got %d %q, want %d %q", tc.path, tc.scope, w.Code, w.Body, tc.status, tc.body)
+		}
+	}
+}

@@ -44,7 +44,9 @@ func (a *API) RegisterControl(mux *http.ServeMux, prefix string) {
 	mux.HandleFunc(frontend+"status/buildinfo", a.serveBuildInfo)
 	mux.HandleFunc(prefix+"/alertmanager/api/v1/status/buildinfo", a.alertmanagerBuildInfo)
 	for _, endpoint := range []string{"label_names", "label_values", "active_series", "active_native_histogram_metrics"} {
-		mux.HandleFunc(direct+"cardinality/"+endpoint, a.cardinalityHandler(endpoint, false))
+		if !a.frontendOnlyControl {
+			mux.HandleFunc(direct+"cardinality/"+endpoint, a.cardinalityHandler(endpoint, false))
+		}
 		mux.HandleFunc(frontend+"cardinality/"+endpoint, a.cardinalityHandler(endpoint, true))
 	}
 }
@@ -65,7 +67,7 @@ func (a *API) alertmanagerBuildInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeFrontendResponse(w, r, func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := a.controlTenant(w, r); ok {
+		if _, ok := a.controlTenant(w, r, http.StatusUnauthorized); ok {
 			http.Error(w, "route not supported by distributor", http.StatusNotFound)
 		}
 	})
@@ -88,7 +90,7 @@ func ValidateTenantID(tenant string) error {
 	return nil
 }
 
-func (a *API) controlTenant(w http.ResponseWriter, r *http.Request) (string, bool) {
+func (a *API) controlTenant(w http.ResponseWriter, r *http.Request, multipleStatus int) (string, bool) {
 	if tenant, ok := a.authorizedTenant(r); ok {
 		return tenant, true
 	}
@@ -103,6 +105,13 @@ func (a *API) controlTenant(w http.ResponseWriter, r *http.Request) (string, boo
 	}
 	ids := strings.Split(values[0], "|")
 	for _, id := range ids {
+		switch id {
+		case "":
+			continue
+		case ".", "..":
+			http.Error(w, "tenant ID is '.' or '..'", http.StatusUnauthorized)
+			return "", false
+		}
 		if err := ValidateTenantID(id); err != nil {
 			http.Error(w, err.Error(), http.StatusUnauthorized)
 			return "", false
@@ -110,8 +119,13 @@ func (a *API) controlTenant(w http.ResponseWriter, r *http.Request) (string, boo
 	}
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
+	limit := max(1, a.discovery.TenantFederationMaxTenants)
+	if len(ids) > limit {
+		http.Error(w, fmt.Sprintf("too many tenant IDs present in the request. max: %d actual: %d", limit, len(ids)), http.StatusUnprocessableEntity)
+		return "", false
+	}
 	if len(ids) != 1 {
-		http.Error(w, fmt.Sprintf("too many tenant IDs present in the request. max: 1 actual: %d", len(ids)), http.StatusUnprocessableEntity)
+		http.Error(w, "multiple org IDs present", multipleStatus)
 		return "", false
 	}
 	if _, ok := a.tenants[ids[0]]; !ok {

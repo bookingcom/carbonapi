@@ -158,7 +158,7 @@ func (a *API) cardinalityHandler(endpoint string, frontend bool) http.HandlerFun
 }
 
 func (a *API) cardinality(w http.ResponseWriter, r *http.Request, endpoint string, frontend bool) {
-	tenant, ok := a.controlTenant(w, r)
+	tenant, ok := a.controlTenant(w, r, http.StatusBadRequest)
 	if !ok {
 		return
 	}

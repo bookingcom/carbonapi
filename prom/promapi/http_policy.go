@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	nativegzip "github.com/klauspost/compress/gzip"
 )
 
 // RegisterQueries mounts the direct querier and the Prometheus frontend routes.
@@ -31,7 +33,9 @@ func (a *API) RegisterQueries(mux *http.ServeMux, prefix string) {
 	mux.HandleFunc(frontend+"query_range", frontendHTTP(func(w http.ResponseWriter, r *http.Request) {
 		a.queryRange(w, r, true)
 	}, false))
-	mux.HandleFunc(direct+"format_query", querierHTTP(a.formatQuery, querierPolicy{flush: true}))
+	if !a.frontendOnlyControl {
+		mux.HandleFunc(direct+"format_query", querierHTTP(a.formatQuery, querierPolicy{flush: true}))
+	}
 	mux.HandleFunc(frontend+"format_query", querierHTTP(func(w http.ResponseWriter, r *http.Request) {
 		a.formatQueryRoute(w, r, true)
 	}, querierPolicy{frontend: true, flush: true}))
@@ -79,17 +83,18 @@ func writeFrontendResponse(w http.ResponseWriter, r *http.Request, next http.Han
 }
 
 type querierPolicy struct {
-	discovery bool
-	flush     bool
-	getOnly   bool
-	frontend  bool
+	discovery   bool
+	flush       bool
+	getOnly     bool
+	frontend    bool
+	allowDelete bool
 }
 
 // A frontend can reject a missing tenant before forwarding to the native
 // querier. That response uses frontend negotiation and carries no CORS headers.
 func querierHTTP(next http.HandlerFunc, policy querierPolicy) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !prometheusMethod(w, r, policy.getOnly) {
+		if !(policy.allowDelete && r.Method == http.MethodDelete) && !prometheusMethod(w, r, policy.getOnly) {
 			return
 		}
 		if policy.frontend && r.Header.Get(TenantHeader) == "" {
@@ -213,7 +218,12 @@ func (w *encodingWriter) Write(p []byte) (int, error) {
 	w.Header().Del("Content-Length")
 	w.Header().Set("Content-Encoding", w.encoding)
 	if w.encoding == "gzip" {
-		w.compressor = gzip.NewWriter(w.ResponseWriter)
+		if w.flush {
+			// Formatter and discovery handlers use native querier gzip framing.
+			w.compressor = nativegzip.NewWriter(w.ResponseWriter)
+		} else {
+			w.compressor = gzip.NewWriter(w.ResponseWriter)
+		}
 	} else {
 		w.compressor = zlib.NewWriter(w.ResponseWriter)
 	}

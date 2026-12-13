@@ -75,8 +75,18 @@ func (a *API) RegisterDiscovery(mux *http.ServeMux, prefix string) {
 			{"label/{name}/values", labelValuesPath},
 			{"series", selectPath},
 		} {
-			policy := querierPolicy{discovery: true, getOnly: route.path == labelValuesPath, frontend: frontend}
+			policy := querierPolicy{
+				discovery: true, getOnly: route.path == labelValuesPath, frontend: frontend,
+				allowDelete: route.path == selectPath && a.frontendOnlyControl,
+			}
 			mux.HandleFunc(base+route.pattern, querierHTTP(func(w http.ResponseWriter, r *http.Request) {
+				if policy.allowDelete && r.Method == http.MethodDelete {
+					// Sealed inventories cannot delete series. Preserve the reference error.
+					if _, ok := a.formatTenantScope(w, r); ok {
+						writeError(w, http.StatusInternalServerError, "internal", errors.New("not implemented"))
+					}
+					return
+				}
 				a.discover(w, r, route.path, frontend)
 			}, policy))
 		}
@@ -95,8 +105,19 @@ func (a *API) discover(w http.ResponseWriter, r *http.Request, path string, fron
 		return
 	}
 	tenants, ok := a.discoveryTenants(w, r)
-	if !ok || !parsePrometheusForm(w, r) {
+	if !ok {
 		return
+	}
+	if err := parseBoundedForm(w, r); err != nil {
+		var tooLarge *http.MaxBytesError
+		if !frontend && path == selectPath {
+			err = fmt.Errorf("error parsing form values: %w", err)
+		}
+		if frontend || path == selectPath || errors.As(err, &tooLarge) {
+			writeError(w, http.StatusBadRequest, "bad_data", err)
+			return
+		}
+		// Native label handlers use valid values from a partially parsed form.
 	}
 
 	var name string
@@ -130,8 +151,8 @@ func (a *API) discover(w http.ResponseWriter, r *http.Request, path string, fron
 		writeInvalidParam(w, "end", err)
 		return
 	}
-	if end.Before(start) {
-		writeError(w, http.StatusBadRequest, "bad_data", errors.New("end before start"))
+	if frontend && end.Before(start) {
+		writeInvalidParam(w, "end", errors.New("end timestamp must not be before start time"))
 		return
 	}
 	selectors, err := discoveryMatchers(values)
