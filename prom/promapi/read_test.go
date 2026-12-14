@@ -124,6 +124,10 @@ func fixtureReadAPI(t *testing.T, data []prompb.TimeSeries, limits QueryLimits, 
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
+		wantSampleRead := r.Header.Get("X-Prom-Select-Chunks") != "xor"
+		if sampleRead := r.Header.Get("X-Prom-Select-Remote-Read") == "1"; sampleRead != wantSampleRead {
+			t.Errorf("sample remote read header = %t, want %t", sampleRead, wantSampleRead)
+		}
 		payload, ok := fixtures[string(body)]
 		if !ok {
 			t.Errorf("unexpected select message: %x", body)

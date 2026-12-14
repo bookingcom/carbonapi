@@ -20,15 +20,16 @@ type localSelectTransport struct {
 }
 
 func (t localSelectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if req.Method != http.MethodPost || req.URL.Path != prom.SelectPath || req.GetBody == nil ||
-		req.Header.Get("Accept-Encoding") != "" {
+	discovery := req.URL.Path == "/prom/v1/labels" || req.URL.Path == "/prom/v1/label_values"
+	if req.Method != http.MethodPost || (!discovery && req.URL.Path != prom.SelectPath) ||
+		req.GetBody == nil || req.Header.Get("Accept-Encoding") != "" {
 		return t.wire.RoundTrip(req)
 	}
 	defer req.Body.Close()
 	r := req.Clone(req.Context())
 	r.RequestURI = req.URL.RequestURI()
 	r.RemoteAddr = "127.0.0.1:0"
-	w := &selectResponseWriter{header: make(http.Header)}
+	w := &selectResponseWriter{header: make(http.Header), discovery: discovery}
 	result, limit := t.selectRows(w, r)
 	if err := req.Context().Err(); err != nil {
 		return nil, err
@@ -38,10 +39,15 @@ func (t localSelectTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	}
 	if w.status != http.StatusOK {
 		body := io.NopCloser(&w.body)
-		if limit != nil {
+		if w.historyErr != nil {
+			body = localSelectHistoryError{ReadCloser: body, cause: w.historyErr}
+		} else if limit != nil {
 			body = localSelectLimit{ReadCloser: body, limit: limit}
 		}
 		return &http.Response{StatusCode: w.status, Header: w.header, Body: body}, nil
+	}
+	if discovery {
+		return &http.Response{StatusCode: w.status, Header: w.header, Body: io.NopCloser(&w.body)}, nil
 	}
 	if result == nil || !canReadLocalRows(r, result) {
 		retry := req.Clone(req.Context())
@@ -71,6 +77,14 @@ func (r localSelectLimit) SelectLimit() (string, int64) {
 	return r.limit.Reason, r.limit.Limit
 }
 
+// The optional writer callback keeps the history error in the local transport.
+type localSelectHistoryError struct {
+	io.ReadCloser
+	cause error
+}
+
+func (r localSelectHistoryError) SelectHistoryError() error { return r.cause }
+
 func canReadLocalRows(r *http.Request, result *prom.SelectResponse) bool {
 	histograms := r.Header.Get(prom.SelectHistogramsHeader) == "1"
 	for _, row := range result.Series {
@@ -91,10 +105,14 @@ func canReadLocalRows(r *http.Request, result *prom.SelectResponse) bool {
 // Keep diagnostics within the frontend's error-read budget. A successful wire
 // response is streamed by the loopback transport when the typed path declines.
 type selectResponseWriter struct {
-	header http.Header
-	status int
-	body   bytes.Buffer
+	header     http.Header
+	status     int
+	body       bytes.Buffer
+	discovery  bool
+	historyErr error
 }
+
+func (w *selectResponseWriter) SetSelectHistoryError(err error) { w.historyErr = err }
 
 func (w *selectResponseWriter) Header() http.Header { return w.header }
 
@@ -108,6 +126,8 @@ func (w *selectResponseWriter) Write(p []byte) (int, error) {
 	w.WriteHeader(http.StatusOK)
 	if w.status != http.StatusOK {
 		_, _ = w.body.Write(p[:min(len(p), 4097-w.body.Len())])
+	} else if w.discovery {
+		return w.body.Write(p)
 	}
 	return len(p), nil
 }

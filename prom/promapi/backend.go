@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 
 	"github.com/bookingcom/carbonapi/prom/promapi/internal/promwire"
+	"github.com/prometheus/prometheus/promql"
 )
 
 type backend struct {
@@ -173,6 +174,28 @@ func (b backend) selectWithDemand(ctx context.Context, legacy promwire.SelectReq
 	return read(legacy, 0)
 }
 
+// Only an in-process response body can carry a typed history failure.
+type selectHistoryError struct{ cause error }
+
+func (e selectHistoryError) Error() string { return e.cause.Error() }
+
+type selectHistoryErrorResponse interface {
+	SelectHistoryError() error
+}
+
+func historySelectFailure(err error) (selectHistoryError, bool) {
+	var failure selectHistoryError
+	if errors.As(err, &failure) {
+		return failure, true
+	}
+	// The engine's storage wrapper has no Unwrap method.
+	var storageErr promql.ErrStorage
+	if errors.As(err, &storageErr) && errors.As(storageErr.Err, &failure) {
+		return failure, true
+	}
+	return selectHistoryError{}, false
+}
+
 type selectHTTPError struct {
 	code    int
 	path    string
@@ -200,6 +223,9 @@ func (b backend) readSelectWithCapabilities(ctx context.Context, path string, re
 	}
 	if req.KeepSourceSeries {
 		r.Header.Set("X-Prom-Select-Metadata", "chunks")
+	}
+	if req.SampleRemoteRead {
+		r.Header.Set("X-Prom-Select-Remote-Read", "1")
 	}
 	if req.AcceptXOR {
 		r.Header.Set("X-Prom-Select-Chunks", "xor")
@@ -231,6 +257,11 @@ func (b backend) readSelectWithCapabilities(ctx context.Context, path string, re
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusInternalServerError {
+		if typed, ok := resp.Body.(selectHistoryErrorResponse); ok {
+			return selectHistoryError{cause: typed.SelectHistoryError()}
+		}
+	}
 	var advertised selectCapabilities
 	if learn != 0 && b.capabilities != nil {
 		advertised = advertisedSelectCapabilities(resp.Header)

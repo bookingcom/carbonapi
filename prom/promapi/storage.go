@@ -84,7 +84,8 @@ func (q *querier) selectParsedDemand(ctx context.Context, hints *storage.SelectH
 
 func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, matchers []*labels.Matcher, alignedStart *int64, demand *selectDemand, proof *selectInputCounts) storage.SeriesSet {
 	req := promwire.SelectRequest{Tenant: q.tenant, Start: q.mint, End: q.maxt,
-		KeepSourceSeries: q.remoteRead, AcceptXOR: q.readXOR && len(q.backends) == 1}
+		KeepSourceSeries: q.remoteRead, SampleRemoteRead: q.remoteRead && !q.readXOR,
+		AcceptXOR: q.readXOR && len(q.backends) == 1}
 	// PromQL supplies the inclusive selector window, already widened for
 	// lookback or range and shifted by offsets. The part start is an
 	// evaluation boundary, never a lower limit on samples.

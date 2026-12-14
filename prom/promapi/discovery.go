@@ -365,6 +365,11 @@ func (a *API) writeLabels(w http.ResponseWriter, ctx context.Context, q discover
 		return nil
 	})
 	if err != nil {
+		if failure, ok := historySelectFailure(err); ok {
+			// Label discovery reports a raw storage diagnostic as an execution error.
+			writeError(w, http.StatusUnprocessableEntity, "execution", failure)
+			return
+		}
 		writeDiscoveryError(w, err)
 		return
 	}
