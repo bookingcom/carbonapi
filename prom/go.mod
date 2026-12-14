@@ -3,7 +3,7 @@ module github.com/bookingcom/carbonapi/prom
 go 1.26.0
 
 require (
-	github.com/go-graphite/go-carbon v0.19.2-0.20261213150850-88cc4bc47302
+	github.com/go-graphite/go-carbon v0.19.2-0.20261214100142-bec5bb9f7713
 	github.com/go-viper/mapstructure/v2 v2.5.0
 	github.com/golang/snappy v1.0.0
 	github.com/gorilla/handlers v1.5.2
