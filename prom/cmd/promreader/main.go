@@ -21,7 +21,7 @@ var BuildVersion = "development"
 
 func main() {
 	config := flag.String("config", "", "Prometheus reader YAML configuration")
-	backend := flag.String("inproc-backend", "", "Sealed go-carbon TOML configuration")
+	backend := flag.String("inproc-backend", "", "Read-only go-carbon TOML configuration")
 	version := flag.Bool("version", false, "Print version")
 	flag.Parse()
 	if *version {

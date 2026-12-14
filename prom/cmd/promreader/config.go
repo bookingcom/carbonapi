@@ -127,8 +127,8 @@ func sealedBackend(filename string) (*carbon.App, error) {
 		return nil, fmt.Errorf("load sealed backend: %w", err)
 	}
 	v2 := app.Config.V2
-	if v2 == nil || !v2.Enabled || !v2.PromReadOnly || v2.PromHistory != nil {
-		return nil, errors.New("backend requires an explicit sealed v2 inventory with prom-read-only enabled")
+	if v2 == nil || !v2.Enabled || !v2.PromReadOnly {
+		return nil, errors.New("backend requires explicit v2 read-only mode with enabled and prom-read-only set")
 	}
 	addr, err := netip.ParseAddrPort(app.Config.Carbonserver.Listen)
 	if err != nil || !addr.Addr().IsLoopback() {

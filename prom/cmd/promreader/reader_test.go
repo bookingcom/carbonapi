@@ -138,14 +138,35 @@ path-style = true
 [v2.prom-parts-s3.manifests]
 fixture = "0000000000000000000000000000000000000000000000000000000000000001"
 `
+	history := fmt.Sprintf("\n[v2.prom-history.tenants.%q]\nfile-bucket = %q\n", fixtureTenant, dir)
+	historyS3 := fmt.Sprintf(`
+[v2.prom-history.tenants."example.team".s3]
+bucket = "test-bucket"
+prefix = "example.team"
+endpoint = "http://127.0.0.1:9876"
+region = "us-east-1"
+path-style = true
+cache-dir = %q
+header-cache-bytes = 1048576
+`, filepath.Join(dir, "cache"))
+	const cutover = "cutover-ms = 5\n"
 	for _, tc := range []struct{ name, text, want string }{
 		{"local", fmt.Sprintf(sealedConfig, "127.0.0.1:0", local), ""},
 		{"s3", fmt.Sprintf(sealedConfig, "[::1]:0", s3), ""},
 		{"both sources", fmt.Sprintf(sealedConfig, "127.0.0.1:0", local+s3), "mutually exclusive"},
-		{"no sealed mode", strings.Split(fmt.Sprintf(sealedConfig, "127.0.0.1:0", local), "[v2]")[0], "explicit sealed"},
+		{"no sealed mode", strings.Split(fmt.Sprintf(sealedConfig, "127.0.0.1:0", local), "[v2]")[0], "explicit v2 read-only mode"},
 		{"wildcard listener", fmt.Sprintf(sealedConfig, "0.0.0.0:0", local), "loopback"},
 		{"writer", strings.Replace(fmt.Sprintf(sealedConfig, "127.0.0.1:0", local), "[tcp]\nenabled = false", "[tcp]\nenabled = true", 1), "disabling"},
-		{"history", fmt.Sprintf(sealedConfig, "127.0.0.1:0", local+"\n[v2.prom-history.tenants.example]\nfile-bucket = "+fmt.Sprintf("%q", dir)), "explicit sealed"},
+		{"local history", fmt.Sprintf(sealedConfig, "127.0.0.1:0", history), ""},
+		{"S3 history", fmt.Sprintf(sealedConfig, "127.0.0.1:0", historyS3), ""},
+		{"S3 history without prefix", fmt.Sprintf(sealedConfig, "127.0.0.1:0", strings.Replace(historyS3, "prefix = \"example.team\"\n", "", 1)), "S3 tenant prefix"},
+		{"history with local inventory and cutover", fmt.Sprintf(sealedConfig, "127.0.0.1:0", local+history+cutover), ""},
+		{"S3 history with local inventory and cutover", fmt.Sprintf(sealedConfig, "127.0.0.1:0",
+			local+"\n[v2.prom-history.tenants.\"example.team\"]\n"+cutover+historyS3), ""},
+		{"history with S3 inventory and cutover", fmt.Sprintf(sealedConfig, "[::1]:0", s3+history+cutover), ""},
+		{"cutover without inventory", fmt.Sprintf(sealedConfig, "127.0.0.1:0", history+cutover), "cutover-ms requires a native Prometheus inventory"},
+		{"history with wildcard listener", fmt.Sprintf(sealedConfig, "0.0.0.0:0", historyS3), "loopback"},
+		{"empty history without inventory", fmt.Sprintf(sealedConfig, "127.0.0.1:0", "[v2.prom-history]"), "prom-parts-path must be absolute"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := sealedBackend(writeConfig(t, dir, "carbon.conf", tc.text))
