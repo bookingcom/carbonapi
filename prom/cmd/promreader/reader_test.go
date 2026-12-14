@@ -306,7 +306,7 @@ func TestSelectHTTPDifferential(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			httpsAPI, closeHTTPS, err := openBackend(tlsConfig, "")
+			httpsAPI, closeHTTPS, err := openHTTPBackends(tlsConfig)
 			if err != nil {
 				t.Fatal(err)
 			}

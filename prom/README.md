@@ -5,56 +5,127 @@ reader in one process. It serves the Prometheus query, discovery and remote-read
 routes. The `promapi` package can also be embedded with explicit HTTP upstream
 groups. The repository's root `carbonapi` command serves Graphite.
 
-Build from the checkout with Go 1.26 or later:
+## Build and run
+
+From the checkout, use Go 1.26 or later and a C compiler:
 
 ```sh
 cd prom
 make vendor
 make build
-make test
-./promreader -config reader.yaml -inproc-backend sealed.toml
 ```
 
-The module pins the Prometheus engine and sealed go-carbon reader. `make vendor`
-applies the ordered compatibility patches before building or testing. The
-API library tests use the `slicelabels` tag. The sealed reader uses the
-`promreader` tag and local Select adapters.
+`make vendor` applies the compatibility patches to the pinned Prometheus
+engine and go-carbon reader. The library uses the `slicelabels` build tag.
+The `promreader` binary uses the `promreader` build tag and local Select adapters.
 
-```yaml
-listen: '127.0.0.1:8080'
-prometheus:
-  allowed_tenants: [example.team]
-  engine: strict
-  query_timeout: 45s
-  split_queries_by_interval: 0s
+Copy the applicable files from [the examples](cmd/promreader/examples). Replace
+`example.team` with the tenant in your inventory and gateway. Send that tenant
+in `X-Scope-OrgID`. The examples bind the frontend to loopback. Put the
+frontend behind a gateway that authenticates clients and sets the tenant header.
+
+### Sealed store in one process
+
+Use [sealed.yaml](cmd/promreader/examples/sealed.yaml) and
+[sealed.toml](cmd/promreader/examples/sealed.toml). Set `prom-parts-path` to an
+absolute directory containing the prepared sealed inventory. For example, use
+go-carbon's `prom-blockimport` to prepare a local TSDB block and its index
+images. The import lives under `prometheus/imported` in the same store root.
+
+```sh
+prom-blockimport import -tenant example.team -root /srv/metrics/sealed \
+  -prepare-index-images -build-sparse-index /path/to/tsdb-block
 ```
 
-Set `engine` and `split_queries_by_interval` to the same values as the HTTP
-frontend when switching transports. The example uses strict Mimir compatibility
-with whole-query evaluation for direct querier requests. Match the frontend
-split interval when the client-facing reference is a Mimir query frontend.
-Compatibility covers the query and discovery routes and their response envelopes
-for supported queries, plus Prometheus remote read. The composite serves a sealed,
-read-only inventory.
+For a sealed inventory stored as go-carbon objects, replace the local path
+with `[v2.prom-parts-s3]` and the manifest SHA-256 pins.
 
-To run the same frontend separately from its readers, start it with
-`promreader -config reader.yaml` and configure HTTPS backend groups in
-`reader.yaml`:
-
-```yaml
-listen: '127.0.0.1:8080'
-backend_mode: http
-backend_groups:
-  - backends: ['https://reader.example.net:8443']
-    ca_file: reader-ca.pem
-    cert_file: frontend-cert.pem
-    key_file: frontend-key.pem
-    max_response_bytes: 536870912
-prometheus:
-  allowed_tenants: [example.team]
-  engine: strict
-  split_queries_by_interval: 0s
+```sh
+GOMAXPROCS=12 GOGC=200 GOMEMLIMIT=2826MiB \
+  ./promreader -config cmd/promreader/examples/sealed.yaml \
+  -inproc-backend cmd/promreader/examples/sealed.toml
 ```
+
+The example uses four Select workers, a 128 MiB decoded-block cache, a 32 MiB
+postings cache and a 2,560 MiB resident-label cap. The profile returned exact
+HTTP statuses and bodies for 520 archived direct-querier requests against a
+26-part store. Its `0s` split keeps each range query whole.
+
+### Mounted Mimir history on S3 in one process
+
+Use [history-s3.yaml](cmd/promreader/examples/history-s3.yaml) and
+[history-s3.toml](cmd/promreader/examples/history-s3.toml). Set the bucket,
+region, prefix and tenant. The prefix is the directory containing the tenant's
+`bucket-index.json.gz` and block directories. Use the AWS credential provider
+chain with read access to that prefix. An AWS-compatible service can set
+`endpoint` and enable `path-style` when required by that service. Give the
+reader's service account write access to the absolute `cache-dir`. Use a
+separate cache directory for each mount, with space for the configured caches.
+
+```sh
+GOMAXPROCS=40 GOGC=200 GOMEMLIMIT=7293MiB \
+  ./promreader -config cmd/promreader/examples/history-s3.yaml \
+  -inproc-backend cmd/promreader/examples/history-s3.toml
+```
+
+S3 owns the immutable TSDB blocks and bucket index. The reader's local cache can
+be rebuilt from S3. With `sync-interval = "15m"` in the TOML example, a successful
+refresh publishes a complete new view while existing requests finish on their
+previous view. Align `max-index-age` and `deletion-delay` with the reference
+Mimir deployment. Leave the missing-index scan fallback disabled for Mimir
+parity. Allow at least the configured S3 startup timeout in your startup probe.
+Set the YAML split interval to the reference route's value. The example uses
+`24h` for the query frontend. Use `0s` for a direct querier.
+
+The example uses four Select workers, 16 sealed-cache shards where a sealed
+inventory is also present, and admits 16 active queries with 48 queued. Per
+history mount it budgets 128 MiB for index lookups and 512 MiB for RAM pages.
+The header, disk page, and dense index section disk budgets are 1 GiB, 8 GiB,
+and 96 GiB respectively. Size disk across all mounted tenants and allow for
+cache metadata and temporary files. Keep the 512 MiB page cache and GOGC 200 as
+the initial settings. A 384 MiB page cache and GOGC 150 lowered peak anonymous
+memory in a 20-block replay from 1.96–1.97 GiB to 1.37–1.38 GiB with eight
+clients, while peak total RSS remained 9.55–9.56 GiB. Measure query p99 and total
+RSS with your workload before tightening these settings.
+
+### Separate frontend with HTTPS backend groups
+
+Use [https-groups.yaml](cmd/promreader/examples/https-groups.yaml) and
+[https-backend.toml](cmd/promreader/examples/https-backend.toml). Serve the
+same prepared inventory using a standalone go-carbon binary with the
+Prometheus reader support, and terminate TLS in a proxy on the backend host.
+Point the proxy at the example's loopback listener on port 8081. For example,
+the following NGINX server forwards the backend protocol and readiness probe:
+
+```nginx
+server {
+    listen 8443 ssl;
+    server_name reader.example.net;
+    ssl_certificate /etc/nginx/reader-cert.pem;
+    ssl_certificate_key /etc/nginx/reader-key.pem;
+    location / {
+        proxy_pass http://127.0.0.1:8081;
+    }
+}
+```
+
+Replace the origin and certificate paths with your deployment's values, and
+allow only reader frontends to reach this internal TLS listener. For the sealed
+backend, use the same local inventory settings as in the one-process example:
+
+```sh
+GOMAXPROCS=12 GOGC=200 GOMEMLIMIT=2826MiB \
+  go-carbon -config cmd/promreader/examples/https-backend.toml
+
+GOMAXPROCS=40 GOGC=200 GOMEMLIMIT=793MiB \
+  ./promreader -config cmd/promreader/examples/https-groups.yaml
+```
+
+The 793 MiB frontend setting and the 16-active/48-queued profile came from a
+split-process history replay. For a standalone mounted-history backend, use the
+history TOML with a fixed loopback port and size that process separately. The
+measured split history profile used `GOMAXPROCS=40 GOGC=200 GOMEMLIMIT=6500MiB`
+on the backend.
 
 Each group lists the HTTPS origins that serve the go-carbon `/prom/v1/`
 read protocol. Origin URLs cannot contain credentials, path prefixes, query
@@ -66,22 +137,53 @@ TLS file paths resolve from the reader configuration directory. The response
 byte limit applies after HTTP decompression and defaults to 512 MiB per
 backend response.
 
-Configure the frontend listener behind a gateway that authenticates clients
-and sets `X-Scope-OrgID`. The frontend checks that tenant against
-`allowed_tenants` before issuing reads. In HTTP mode, `GET /ready` requires
-HTTP 200 from `/ready` on every configured backend origin. The reader uses
-the configured TLS settings, checks every five seconds, and gives each check
-cycle two seconds to complete.
+Within a group, list the origins serving that group. In HTTP mode, `GET /ready`
+requires HTTP 200 from `/ready` on every configured origin. The reader uses the
+configured TLS settings, checks every five seconds, and gives each check cycle
+two seconds to complete.
+
 Omitting `backend_mode` selects the composite. The `-inproc-backend` flag is
 required for the composite and rejected in HTTP mode.
+
+## Process and request limits
+
+| Control | Effective setting |
+| --- | --- |
+| `GOMAXPROCS` | Positive integer. In HTTPS mode Go uses this value, or its runtime default when unset. In composite mode a positive TOML `[common] max-cpu` wins, including the inherited default of 1. Set `max-cpu = 0` to preserve the Go environment or default. |
+| `GOGC` | Go's heap growth target as a non-negative percentage, or `off`. Unset uses Go's default of 100. Both halves of a composite share one collector. |
+| `GOMEMLIMIT` | Positive bytes with an optional `B`, `KiB`, `MiB`, `GiB` or `TiB` suffix, or `off`. A nonempty value wins over go-carbon's existing memory budget in composite mode. With the variable unset, composite mode uses 70% of an explicit, nonzero `[common] memory-budget`. With neither set, it uses half of the smaller of host RAM and the cgroup limit when discoverable. HTTPS mode uses Go's default with the variable unset. |
+| `prometheus.admission` | Frontend active and queued query limits. When admission is enabled and both capacity and queue are full, new evaluations are rejected. Select workers in the TOML govern storage-side work within an evaluation. |
+
+Size the Go soft limit against peak live heap under representative query
+concurrency. The 2,826 MiB profile came from the sum of two measured process
+budgets, 2,033 MiB for storage and 793 MiB for the frontend, each sized at roughly
+1.25 times its measured peak live heap. The same combined budget also passed a
+mounted-history qualification with eight CPUs. The larger history profile
+above used 7,293 MiB and 40 CPUs during history replay. Tightening the limit
+can drive GC CPU and increase query latency.
+
+A service manager or cgroup can impose a hard memory cap. Leave measured
+headroom above the Go soft limit for mappings, native allocations, and the
+filesystem cache charged to the cgroup. Set a CPU quota separately if a hard
+CPU limit is required. With `operator_metrics: true`, check the effective
+settings under `go_sched_gomaxprocs_threads`, `go_gc_gogc_percent`, and
+`go_gc_gomemlimit_bytes` on the frontend's `/metrics` endpoint after startup.
+Configuration and malformed limits fail before the frontend binds. Opening
+the store and checking HTTPS backend availability happen during startup.
 
 ### Readiness
 
 `GET /ready` returns HTTP 200 with the exact body `ready` when all readiness
 checks pass. It returns HTTP 503 with a short plain-text reason during startup,
-on check failure, and during shutdown. The status codes and success body
+after a failed check, and during shutdown. The status codes and success body
 match Mimir 3.0.1. The failure body describes the reader's backend or probe
 state. The optional listener `prefix` also applies to `/ready`.
+
+```sh
+curl -fsS http://127.0.0.1:8080/ready
+curl -fsS --get -H 'X-Scope-OrgID: example.team' \
+  --data-urlencode 'query=up' http://127.0.0.1:8080/prometheus/api/v1/query
+```
 
 In composite mode, the startup check completes when the backend has opened
 the configured sealed inventory and all history mounts and started its
@@ -138,41 +240,6 @@ Strict `promreader` keeps up to 1,024 parsed expressions with an 8 MiB
 estimated memory budget. Each evaluation gets its own tree. To override
 the budget, set both `prometheus.parse_cache.max_entries` and
 `prometheus.parse_cache.max_bytes`. Set both to zero to disable reuse.
-
-The public client sends `X-Scope-OrgID: example.team`. The optional `prefix`
-applies to the Prometheus routes and to `GET /ready`. During backend startup,
-the listener reports HTTP 503. It serves Prometheus routes after the backend
-has opened the inventory and history mounts.
-
-Use go-carbon's read-only TOML configuration. For a local inventory:
-
-```toml
-[whisper]
-enabled = false
-[tcp]
-enabled = false
-[udp]
-enabled = false
-[pickle]
-enabled = false
-[grpc]
-enabled = false
-[carbonlink]
-enabled = false
-[carbonserver]
-enabled = true
-listen = "127.0.0.1:0"
-
-[v2]
-enabled = true
-prom-read-only = true
-prom-parts-path = "/srv/metrics/sealed"
-```
-
-For an S3 inventory, omit `prom-parts-path` and configure the public go-carbon
-`[v2.prom-parts-s3]` settings and manifest SHA-256 pins. The reader needs access
-to the manifest and referenced objects. The backend listener must be on
-loopback. An ephemeral port avoids reserving a fixed backend port.
 
 Sample Select, range pushdown and XOR chunk reads can return rows directly to
 the query engine. The frontend receives the evaluated grid, contributor runs

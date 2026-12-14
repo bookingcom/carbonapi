@@ -8,6 +8,7 @@ import (
 	"github.com/bookingcom/carbonapi/prom/promapi"
 	"github.com/gorilla/handlers"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
@@ -25,13 +26,13 @@ func readerHandler(api *promapi.API, cfg readerConfig, ready *readiness) http.Ha
 	}
 	mux.Handle("GET "+prefix+"/ready", ready)
 	if cfg.OperatorMetrics {
-		mux.Handle("GET "+prefix+"/metrics", buildMetrics())
+		mux.Handle("GET "+prefix+"/metrics", operatorMetrics())
 	}
 	return handlers.ProxyHeaders(mux)
 }
 
 // Report the running build independently of the compatibility identity.
-func buildMetrics() http.Handler {
+func operatorMetrics() http.Handler {
 	versions := prometheus.Labels{
 		"version": BuildVersion, "go_version": runtime.Version(),
 		"prometheus_version": "unknown", "go_carbon_version": "unknown",
@@ -61,6 +62,6 @@ func buildMetrics() http.Handler {
 	})
 	info.Set(1)
 	registry := prometheus.NewRegistry()
-	registry.MustRegister(info)
+	registry.MustRegister(info, collectors.NewGoCollector())
 	return promhttp.HandlerFor(registry, promhttp.HandlerOpts{})
 }

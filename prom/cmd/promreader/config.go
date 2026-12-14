@@ -4,11 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"os"
 	"path"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -92,6 +95,11 @@ func loadConfig(filename string) (readerConfig, error) {
 	if cfg.Listen == "" {
 		return cfg, errors.New("listen is required")
 	}
+	if _, port, err := net.SplitHostPort(cfg.Listen); err != nil || port == "" {
+		return cfg, errors.New("listen must be a TCP host:port address")
+	} else if _, err := net.LookupPort("tcp", port); err != nil {
+		return cfg, errors.New("listen must specify a valid TCP port")
+	}
 	if p := cfg.Prefix; p != "" && (p == "/" || p[0] != '/' || path.Clean(p) != p || strings.ContainsAny(p, "{}% \t\r\n")) {
 		return cfg, errors.New("prefix must be a clean absolute path without a trailing slash")
 	}
@@ -101,6 +109,9 @@ func loadConfig(filename string) (readerConfig, error) {
 	}
 	if p.SplitQueriesByInterval < 0 || p.SplitQueriesByInterval%time.Millisecond != 0 {
 		return cfg, errors.New("prometheus.split_queries_by_interval must be zero or a positive whole number of milliseconds")
+	}
+	if err := p.Admission.Validate(); err != nil {
+		return cfg, err
 	}
 	if err := errors.Join(p.DiscoveryOptions.Validate(), p.QueryLimits.Validate(), p.FrontendOptions.Validate()); err != nil {
 		if cfg.BackendMode == "http" {
@@ -118,6 +129,25 @@ func loadConfig(filename string) (readerConfig, error) {
 	return cfg, validateReadinessProbes(cfg.ReadinessProbes, p.AllowedTenants)
 }
 
+func validateRuntimeSettings() error {
+	if value := os.Getenv("GOMAXPROCS"); value != "" {
+		if n, err := strconv.ParseInt(value, 10, 32); err != nil || n <= 0 {
+			return errors.New("GOMAXPROCS must be a positive integer")
+		}
+	}
+	if value := os.Getenv("GOGC"); value != "" && value != "off" {
+		if n, err := strconv.ParseInt(value, 10, 32); err != nil || n < 0 {
+			return errors.New("GOGC must be a non-negative integer or off")
+		}
+	}
+	// Go rejects malformed GOMEMLIMIT at runtime initialization. Reject zero
+	// here without duplicating the runtime's parser.
+	if debug.SetMemoryLimit(-1) == 0 {
+		return errors.New("GOMEMLIMIT must be positive or off")
+	}
+	return nil
+}
+
 func configRelativePath(config, file string) string {
 	if file == "" || filepath.IsAbs(file) {
 		return file
@@ -133,6 +163,9 @@ func sealedBackend(filename string) (*carbon.App, error) {
 	v2 := app.Config.V2
 	if v2 == nil || !v2.Enabled || !v2.PromReadOnly {
 		return nil, errors.New("backend requires explicit v2 read-only mode with enabled and prom-read-only set")
+	}
+	if app.Config.Common.MaxCPU < 0 {
+		return nil, errors.New("common.max-cpu must be non-negative (zero preserves Go's GOMAXPROCS)")
 	}
 	addr, err := netip.ParseAddrPort(app.Config.Carbonserver.Listen)
 	if err != nil || !addr.Addr().IsLoopback() {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bookingcom/carbonapi/prom/promapi"
+	"github.com/go-graphite/go-carbon/carbon"
 	"github.com/lomik/zapwriter"
 )
 
@@ -50,6 +51,13 @@ func run(ctx context.Context, config, backend string) error {
 	if err != nil {
 		return err
 	}
+	if err := validateRuntimeSettings(); err != nil {
+		return err
+	}
+	open, err := prepareBackend(cfg, backend)
+	if err != nil {
+		return err
+	}
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -60,12 +68,12 @@ func run(ctx context.Context, config, backend string) error {
 		}
 		return fmt.Errorf("listen for Prometheus requests: %w", err)
 	}
-	return serveReader(ctx, listener, cfg, func() (*promapi.API, func(bool), error) {
-		return openBackend(cfg, backend)
-	})
+	return serveReader(ctx, listener, cfg, open)
 }
 
-func serveReader(ctx context.Context, listener net.Listener, cfg readerConfig, open func() (*promapi.API, func(bool), error)) error {
+type backendOpener func() (*promapi.API, func(bool), error)
+
+func serveReader(ctx context.Context, listener net.Listener, cfg readerConfig, open backendOpener) error {
 	defer listener.Close()
 	ready := &readiness{probes: make([]atomic.Uint32, len(cfg.ReadinessProbes))}
 	var handler atomic.Pointer[http.Handler]
@@ -116,21 +124,31 @@ func serveReader(ctx context.Context, listener net.Listener, cfg readerConfig, o
 	return err
 }
 
-func openBackend(cfg readerConfig, backend string) (*promapi.API, func(bool), error) {
+func prepareBackend(cfg readerConfig, backend string) (backendOpener, error) {
 	if cfg.BackendMode == "http" {
 		if backend != "" {
-			return nil, nil, errors.New("backend_mode: http cannot be combined with -inproc-backend")
+			return nil, errors.New("backend_mode: http cannot be combined with -inproc-backend")
 		}
-		return openHTTPBackends(cfg)
+		// Construct and validate the clients before binding. They first make
+		// network requests during readiness checks.
+		api, closeBackend, err := openHTTPBackends(cfg)
+		if err != nil {
+			return nil, err
+		}
+		return func() (*promapi.API, func(bool), error) { return api, closeBackend, nil }, nil
 	}
 	if backend == "" {
-		return nil, nil, errors.New("-inproc-backend is required unless backend_mode: http is configured")
+		return nil, errors.New("-inproc-backend is required unless backend_mode: http is configured")
 	}
 
 	app, err := sealedBackend(backend)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
+	return func() (*promapi.API, func(bool), error) { return openInProcessBackend(cfg, app) }, nil
+}
+
+func openInProcessBackend(cfg readerConfig, app *carbon.App) (*promapi.API, func(bool), error) {
 	if err := zapwriter.ApplyConfig(app.Config.Logging); err != nil {
 		return nil, nil, err
 	}

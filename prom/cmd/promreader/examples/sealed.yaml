@@ -1,0 +1,9 @@
+listen: '127.0.0.1:8080'
+operator_metrics: true
+prometheus:
+  allowed_tenants: [example.team]
+  engine: strict
+  query_timeout: 400s
+  max_samples_per_query: 9223372036854775807
+  max_fetched_series_per_query: 200000
+  split_queries_by_interval: 0s

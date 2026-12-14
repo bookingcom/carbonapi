@@ -1,0 +1,10 @@
+listen: '127.0.0.1:8080'
+operator_metrics: true
+prometheus:
+  allowed_tenants: [example.team]
+  engine: strict
+  query_timeout: 2m
+  split_queries_by_interval: 24h
+  admission:
+    max_concurrent_queries: 16
+    max_queued_queries: 48

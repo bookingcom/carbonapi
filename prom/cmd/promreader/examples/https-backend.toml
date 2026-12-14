@@ -1,0 +1,37 @@
+[common]
+# Preserve GOMAXPROCS from the reader's runtime environment.
+max-cpu = 0
+metric-endpoint = "local"
+
+[whisper]
+enabled = false
+[tcp]
+enabled = false
+[udp]
+enabled = false
+[pickle]
+enabled = false
+[grpc]
+enabled = false
+[carbonlink]
+enabled = false
+[buckyd]
+enabled = false
+[dump]
+enabled = false
+[input-log]
+enabled = false
+
+[carbonserver]
+enabled = true
+listen = "127.0.0.1:8081"
+
+[v2]
+enabled = true
+prom-read-only = true
+prom-parts-path = "/srv/metrics/sealed"
+prom-use-imported-indexes = true
+prom-select-workers = 4
+prom-blocks-cache-bytes = 134217728
+prom-postings-cache-bytes = 33554432
+prom-label-resident-bytes = 2684354560
