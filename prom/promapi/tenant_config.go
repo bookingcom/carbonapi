@@ -14,9 +14,13 @@ func ValidateAllowedTenants(tenants []string) error {
 		return errors.New("prometheus.allowed_tenants must list at least one tenant")
 	}
 	for _, tenant := range tenants {
-		if !tenantID.MatchString(tenant) || tenant == "." || tenant == ".." {
+		if !validTenantID(tenant) {
 			return fmt.Errorf("invalid tenant ID %q in prometheus.allowed_tenants", tenant)
 		}
 	}
 	return nil
+}
+
+func validTenantID(tenant string) bool {
+	return tenantID.MatchString(tenant) && tenant != "." && tenant != ".."
 }

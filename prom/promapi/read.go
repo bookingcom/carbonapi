@@ -115,6 +115,7 @@ func (a *API) read(w http.ResponseWriter, r *http.Request, frontend bool) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	cutoff := a.retentionCutoff(frontend, tenant, nil)
 	matchers := make([][]*labels.Matcher, len(req.Queries))
 	for i, query := range req.Queries {
 		if query == nil || query.EndTimestampMs < query.StartTimestampMs {
@@ -125,6 +126,9 @@ func (a *API) read(w http.ResponseWriter, r *http.Request, frontend bool) {
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
+		}
+		if !cutoff.IsZero() {
+			clampRemoteRead(query, cutoff.UnixMilli())
 		}
 		if err := a.limits.validateReadRange(query.StartTimestampMs, query.EndTimestampMs); err != nil {
 			writeReadError(w, err)

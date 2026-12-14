@@ -37,6 +37,7 @@ type API struct {
 	discovery           DiscoveryOptions
 	limits              QueryLimits
 	sourceSeriesLimits  map[string]int
+	retentionPeriods    map[string]time.Duration
 	admission           *queryAdmission
 	coalescer           *queryCoalescer
 	parser              parser.Parser
@@ -62,6 +63,8 @@ type FrontendOptions struct {
 	Engine string `mapstructure:"engine"`
 	// SourceMaxFetchedSeries overrides the query-side cap for specific tenants.
 	SourceMaxFetchedSeries map[string]int `mapstructure:"max_fetched_series_per_query_by_tenant"`
+	// RetentionPeriods sets the compactor retention period for each tenant.
+	RetentionPeriods map[string]time.Duration `mapstructure:"compactor_blocks_retention_period_by_tenant"`
 }
 
 func (o FrontendOptions) Validate() error {
@@ -84,6 +87,11 @@ func (o FrontendOptions) Validate() error {
 	}
 	if err := validateSourceSeriesLimits(o.SourceMaxFetchedSeries); err != nil {
 		return err
+	}
+	for tenant, period := range o.RetentionPeriods {
+		if !validTenantID(tenant) || period < 0 {
+			return fmt.Errorf("invalid tenant or negative duration in prometheus.compactor_blocks_retention_period_by_tenant for %q", tenant)
+		}
 	}
 	return o.Cardinality.Validate()
 }
@@ -129,6 +137,7 @@ func newWithBackends(tenants []string, splitInterval time.Duration, discovery Di
 	return &API{
 		engine: engine, backends: backends, tenants: allowed, splitInterval: splitInterval, discovery: discovery, limits: limits,
 		sourceSeriesLimits: maps.Clone(frontend.SourceMaxFetchedSeries),
+		retentionPeriods:   maps.Clone(frontend.RetentionPeriods),
 		admission:          newQueryAdmission(frontend.Admission), coalescer: newQueryCoalescer(frontend.Coalesce), parser: p,
 		resultsCache: newResultsCache(frontend.ResultsCache), engineMode: frontend.Engine,
 		buildInfo: frontend.BuildInfo.defaults(), cardinalityOptions: frontend.Cardinality.defaults(),
@@ -167,14 +176,16 @@ func (a *API) serveQuery(w http.ResponseWriter, r *http.Request, frontend, range
 	}
 	q := queryable{tenant: tenant, sources: sources, backends: a.backends, limits: a.limits,
 		sourceSeriesLimits: a.sourceSeriesLimits}.forTenant(tenant)
+	cutoff := a.retentionCutoff(frontend, tenant, sources)
 	query := a.queryInstant
 	if ranged {
 		query = a.evaluateRange
 	}
 	if a.coalescer != nil && r.Context().Err() == nil && a.limits.validateExpressionSize(r.Form.Get("query")) == nil {
 		if key, ok := queryCoalesceKey(r, tenant, frontend, ranged); ok {
+			key.retentionCutoff = cutoff
 			err := a.coalescer.serve(w, r, key, func(w http.ResponseWriter, r *http.Request) {
-				query(w, r, q, frontend)
+				query(w, r, q, frontend, cutoff)
 			})
 			if err != nil {
 				writeQueryError(w, err)
@@ -182,10 +193,10 @@ func (a *API) serveQuery(w http.ResponseWriter, r *http.Request, frontend, range
 			return
 		}
 	}
-	query(w, r, q, frontend)
+	query(w, r, q, frontend, cutoff)
 }
 
-func (a *API) queryInstant(w http.ResponseWriter, r *http.Request, q queryable, frontend bool) {
+func (a *API) queryInstant(w http.ResponseWriter, r *http.Request, q queryable, frontend bool, cutoff time.Time) {
 	limit, ok := queryResultLimits.read(w, r, frontend)
 	if !ok {
 		return
@@ -208,6 +219,10 @@ func (a *API) queryInstant(w http.ResponseWriter, r *http.Request, q queryable, 
 	expression, err := a.queryExpression(r.Form.Get("query"), frontend)
 	if err != nil {
 		writeInvalidParam(w, "query", err)
+		return
+	}
+	if !cutoff.IsZero() && ts.Before(cutoff) {
+		a.writeExpiredQuery(w, r)
 		return
 	}
 	q.instant = true

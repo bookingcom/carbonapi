@@ -24,7 +24,7 @@ func (a *API) queryRange(w http.ResponseWriter, r *http.Request, frontend bool) 
 	a.serveQuery(w, r, frontend, true)
 }
 
-func (a *API) evaluateRange(w http.ResponseWriter, r *http.Request, q queryable, frontend bool) {
+func (a *API) evaluateRange(w http.ResponseWriter, r *http.Request, q queryable, frontend bool, cutoff time.Time) {
 	limit, ok := queryResultLimits.read(w, r, frontend)
 	if !ok {
 		return
@@ -48,6 +48,15 @@ func (a *API) evaluateRange(w http.ResponseWriter, r *http.Request, q queryable,
 	if err != nil {
 		writeInvalidParam(w, "query", err)
 		return
+	}
+	if !cutoff.IsZero() {
+		if end.Before(cutoff) {
+			a.writeExpiredQuery(w, r)
+			return
+		}
+		if start.Before(cutoff) {
+			start = cutoff
+		}
 	}
 	query, err := a.engine.NewRangeQuery(ctx, q, opts, expression, start, end, step)
 	if err != nil {

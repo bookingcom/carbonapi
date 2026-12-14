@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // CoalesceOptions bounds the shared evaluations and the response bytes
@@ -28,6 +29,7 @@ func (o CoalesceOptions) Validate() error {
 type coalesceKey struct {
 	tenant, form, accept string
 	frontend, ranged     bool
+	retentionCutoff      time.Time
 }
 
 // Use the full fingerprint for equality. Delimiters in parameter names or
