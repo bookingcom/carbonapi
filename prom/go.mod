@@ -3,15 +3,15 @@ module github.com/bookingcom/carbonapi/prom
 go 1.26.0
 
 require (
-	github.com/go-graphite/go-carbon v0.19.2-0.20261214100142-bec5bb9f7713
+	github.com/go-graphite/go-carbon v0.19.2-0.20261214112849-0081e72d76be
 	github.com/go-viper/mapstructure/v2 v2.5.0
 	github.com/golang/snappy v1.0.0
 	github.com/gorilla/handlers v1.5.2
 	github.com/grafana/regexp v0.0.0-20250905093917-f7b3be9d1853
 	github.com/json-iterator/go v1.1.12
+	github.com/klauspost/compress v1.20.3
 	github.com/lomik/zapwriter v0.0.0-20210624082824-c1161d1eb463
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822
-	github.com/klauspost/compress v1.20.3
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/common v0.72.0
 	github.com/prometheus/prometheus v0.314.0
