@@ -323,6 +323,10 @@ type queryData struct {
 }
 
 func writeQueryError(w http.ResponseWriter, err error) {
+	if failure, ok := historySelectFailure(err); ok {
+		writeError(w, http.StatusInternalServerError, "internal", failure)
+		return
+	}
 	var canceled promql.ErrQueryCanceled
 	var timeout promql.ErrQueryTimeout
 	var storageErr promql.ErrStorage

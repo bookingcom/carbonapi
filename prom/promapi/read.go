@@ -241,6 +241,10 @@ func readSampleSeries(ctx context.Context, s storage.Series, mint, maxt int64) (
 }
 
 func writeReadError(w http.ResponseWriter, err error) {
+	if failure, ok := historySelectFailure(err); ok {
+		http.Error(w, failure.Error(), http.StatusInternalServerError)
+		return
+	}
 	code := http.StatusInternalServerError
 	var limit *queryLimitError
 	var samples promql.ErrTooManySamples
