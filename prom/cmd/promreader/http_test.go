@@ -37,7 +37,7 @@ prometheus:
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			readerHandler(&promapi.API{}, tc.config).ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
+			readerHandler(&promapi.API{}, tc.config, new(readiness)).ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
 			body := w.Body.String()
 			if w.Code != tc.status || !strings.Contains(body, tc.contains) {
 				t.Fatalf("got %d %q, want %d containing %q", w.Code, body, tc.status, tc.contains)

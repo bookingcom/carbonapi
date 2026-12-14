@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -49,7 +50,38 @@ func run(ctx context.Context, config, backend string) error {
 	if err != nil {
 		return err
 	}
-	api, closeBackend, err := openBackend(cfg, backend)
+	if ctx.Err() != nil {
+		return nil
+	}
+	listener, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		if cfg.BackendMode == "http" {
+			return errors.New("cannot listen for Prometheus requests")
+		}
+		return fmt.Errorf("listen for Prometheus requests: %w", err)
+	}
+	return serveReader(ctx, listener, cfg, func() (*promapi.API, func(bool), error) {
+		return openBackend(cfg, backend)
+	})
+}
+
+func serveReader(ctx context.Context, listener net.Listener, cfg readerConfig, open func() (*promapi.API, func(bool), error)) error {
+	defer listener.Close()
+	ready := &readiness{probes: make([]atomic.Uint32, len(cfg.ReadinessProbes))}
+	var handler atomic.Pointer[http.Handler]
+	starting := readerHandler(nil, cfg, ready)
+	handler.Store(&starting)
+	server := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			(*handler.Load()).ServeHTTP(w, r)
+		}),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	defer server.Close()
+	errs := make(chan error, 1)
+	go func() { errs <- server.Serve(listener) }()
+
+	api, closeBackend, err := open()
 	if err != nil {
 		return err
 	}
@@ -58,21 +90,18 @@ func run(ctx context.Context, config, backend string) error {
 	if ctx.Err() != nil {
 		return nil
 	}
-
-	listener, err := net.Listen("tcp", cfg.Listen)
-	if err != nil {
-		if cfg.BackendMode == "http" {
-			return errors.New("cannot listen for Prometheus requests")
-		}
-		return fmt.Errorf("listen for Prometheus requests: %w", err)
+	routes := readerHandler(api, cfg, ready)
+	handler.Store(&routes)
+	var backendReady func(context.Context) bool
+	if cfg.BackendMode == "http" {
+		backendReady = api.BackendsReady
 	}
-	server := &http.Server{Handler: readerHandler(api, cfg), ReadHeaderTimeout: 10 * time.Second}
-	errs := make(chan error, 1)
-	go func() { errs <- server.Serve(listener) }()
+	stopChecks := ready.start(ctx, backendReady, cfg.ReadinessProbes, api)
 	select {
 	case err = <-errs:
 	case <-ctx.Done():
 	}
+	stopChecks()
 	shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if stopErr := server.Shutdown(shutdown); stopErr != nil {

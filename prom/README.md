@@ -68,10 +68,41 @@ backend response.
 
 Configure the frontend listener behind a gateway that authenticates clients
 and sets `X-Scope-OrgID`. The frontend checks that tenant against
-`allowed_tenants` before issuing reads. In HTTP mode, `GET /ready` indicates
-that the frontend is listening. Manage reader readiness independently.
+`allowed_tenants` before issuing reads. In HTTP mode, `GET /ready` requires
+HTTP 200 from `/ready` on every configured backend origin. The reader uses
+the configured TLS settings, checks every five seconds, and gives each check
+cycle two seconds to complete.
 Omitting `backend_mode` selects the composite. The `-inproc-backend` flag is
 required for the composite and rejected in HTTP mode.
+
+### Readiness
+
+`GET /ready` returns HTTP 200 with the exact body `ready` when all readiness
+checks pass. It returns HTTP 503 with a short plain-text reason during startup,
+on check failure, and during shutdown. The status codes and success body
+match Mimir 3.0.1. The failure body describes the reader's backend or probe
+state. The optional listener `prefix` also applies to `/ready`.
+
+In composite mode, the startup check completes when the backend has opened
+the configured sealed inventory and all history mounts and started its
+loopback listener. Configure a tenant probe to keep checking the query path
+after startup. A `readiness_probe` entry runs an instant PromQL query as the
+configured tenant with the reader's normal query engine and limits.
+
+```yaml
+readiness_probe:
+  tenant: TENANT_ID
+  query: 'up{job="metrics-ingestion"}'
+  timeout: 2s
+  interval: 30s
+```
+
+Use a metric served by the configured tenant's storage. A successful empty
+response counts as a successful query. `readiness_probe` also accepts a list
+with one entry per tenant from `prometheus.allowed_tenants`. Every configured
+probe must pass. Timeout and interval default to 2s and 30s, respectively, and
+the timeout cannot exceed the interval. The reader caches the last result of
+each background check. Regular queries remain available when a probe fails.
 
 For a Mimir frontend route profile, set these options in the same file.
 
@@ -109,8 +140,9 @@ the budget, set both `prometheus.parse_cache.max_entries` and
 `prometheus.parse_cache.max_bytes`. Set both to zero to disable reuse.
 
 The public client sends `X-Scope-OrgID: example.team`. The optional `prefix`
-applies to the Prometheus routes and to `GET /ready`. The frontend begins
-listening after the backend has opened the inventory.
+applies to the Prometheus routes and to `GET /ready`. During backend startup,
+the listener reports HTTP 503. It serves Prometheus routes after the backend
+has opened the inventory and history mounts.
 
 Use go-carbon's read-only TOML configuration. For a local inventory:
 
