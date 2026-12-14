@@ -26,9 +26,10 @@ type backendGroupConfig struct {
 type readerConfig struct {
 	Listen          string
 	Prefix          string
-	BackendMode     string               `mapstructure:"backend_mode"`
-	BackendGroups   []backendGroupConfig `mapstructure:"backend_groups"`
-	OperatorMetrics bool                 `mapstructure:"operator_metrics"`
+	BackendMode     string                 `mapstructure:"backend_mode"`
+	BackendGroups   []backendGroupConfig   `mapstructure:"backend_groups"`
+	ReadinessProbes []readinessProbeConfig `mapstructure:"readiness_probe"`
+	OperatorMetrics bool                   `mapstructure:"operator_metrics"`
 	Prometheus      struct {
 		AllowedTenants           []string      `mapstructure:"allowed_tenants"`
 		SplitQueriesByInterval   time.Duration `mapstructure:"split_queries_by_interval"`
@@ -58,7 +59,7 @@ func loadConfig(filename string) (readerConfig, error) {
 	decoder, err := mapstructure.NewDecoder(&mapstructure.DecoderConfig{
 		Result:     &cfg,
 		Metadata:   &metadata,
-		DecodeHook: mapstructure.StringToTimeDurationHookFunc(),
+		DecodeHook: mapstructure.ComposeDecodeHookFunc(decodeReadinessProbes, mapstructure.StringToTimeDurationHookFunc()),
 	})
 	if err != nil {
 		return cfg, err
@@ -111,7 +112,10 @@ func loadConfig(filename string) (readerConfig, error) {
 	if err != nil && cfg.BackendMode == "http" && len(p.AllowedTenants) != 0 {
 		return cfg, errors.New("invalid tenant ID in prometheus.allowed_tenants")
 	}
-	return cfg, err
+	if err != nil {
+		return cfg, err
+	}
+	return cfg, validateReadinessProbes(cfg.ReadinessProbes, p.AllowedTenants)
 }
 
 func configRelativePath(config, file string) string {

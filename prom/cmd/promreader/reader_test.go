@@ -209,7 +209,7 @@ func TestSealedSeriesLimitHTTPDifferential(t *testing.T) {
 			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/query?query="+query+"&time=0.005", nil)
 			r.Header.Set(promapi.TenantHeader, fixtureTenant)
 			w := httptest.NewRecorder()
-			readerHandler(api, readerConfig{}).ServeHTTP(w, r)
+			readerHandler(api, readerConfig{}, new(readiness)).ServeHTTP(w, r)
 			if w.Code != http.StatusUnprocessableEntity || w.Body.String() != want {
 				t.Fatalf("got %d %s, want 422 %s", w.Code, w.Body, want)
 			}
@@ -283,7 +283,7 @@ func TestSelectHTTPDifferential(t *testing.T) {
 					}
 				}
 				return res, err
-			}), cfg.Prometheus.FrontendOptions), cfg)
+			}), cfg.Prometheus.FrontendOptions), cfg, new(readiness))
 			reference := http.NewServeMux()
 			referenceAPI := start(wire, promapi.FrontendOptions{Engine: "strict"})
 			referenceAPI.RegisterQueries(reference, cfg.Prefix)
@@ -311,7 +311,7 @@ func TestSelectHTTPDifferential(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { closeHTTPS(true) })
-			https := readerHandler(httpsAPI, tlsConfig)
+			https := readerHandler(httpsAPI, tlsConfig, new(readiness))
 			for _, tc := range []struct {
 				name, path, tenant, encoding, marker string
 				status                               int
@@ -518,10 +518,12 @@ func TestReaderStartupAndClose(t *testing.T) {
 		res, err := client.Do(req)
 		if err == nil {
 			res.Body.Close()
-			if res.StatusCode != http.StatusOK {
+			if res.StatusCode == http.StatusOK {
+				return
+			}
+			if res.StatusCode != http.StatusServiceUnavailable {
 				t.Fatalf("readiness status = %d", res.StatusCode)
 			}
-			return
 		}
 		select {
 		case <-ctx.Done():

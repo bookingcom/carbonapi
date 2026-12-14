@@ -11,15 +11,19 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-func readerHandler(api *promapi.API, cfg readerConfig) http.Handler {
+func readerHandler(api *promapi.API, cfg readerConfig, ready *readiness) http.Handler {
 	mux := http.NewServeMux()
 	prefix := cfg.Prefix
-	api.RegisterQueries(mux, prefix)
-	api.RegisterDiscovery(mux, prefix)
-	api.RegisterControl(mux, prefix)
-	mux.HandleFunc("GET "+prefix+"/ready", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	})
+	if api == nil {
+		mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "backend is starting", http.StatusServiceUnavailable)
+		})
+	} else {
+		api.RegisterQueries(mux, prefix)
+		api.RegisterDiscovery(mux, prefix)
+		api.RegisterControl(mux, prefix)
+	}
+	mux.Handle("GET "+prefix+"/ready", ready)
 	if cfg.OperatorMetrics {
 		mux.Handle("GET "+prefix+"/metrics", buildMetrics())
 	}
