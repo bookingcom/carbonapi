@@ -1,0 +1,18 @@
+listen: '127.0.0.1:8080'
+backend_mode: http
+backend_groups:
+  - backends: ['https://reader.example.net:8443']
+    # Unset ca_file uses system roots. Relative paths resolve beside this YAML.
+    # ca_file: reader-ca.pem
+    # cert_file: frontend-cert.pem
+    # key_file: frontend-key.pem
+    max_response_bytes: 536870912
+operator_metrics: true
+prometheus:
+  allowed_tenants: [example.team]
+  engine: strict
+  query_timeout: 2m
+  split_queries_by_interval: 24h
+  admission:
+    max_concurrent_queries: 16
+    max_queued_queries: 48

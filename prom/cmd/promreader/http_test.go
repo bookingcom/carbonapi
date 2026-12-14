@@ -42,9 +42,17 @@ prometheus:
 			if w.Code != tc.status || !strings.Contains(body, tc.contains) {
 				t.Fatalf("got %d %q, want %d containing %q", w.Code, body, tc.status, tc.contains)
 			}
-			if tc.status == http.StatusOK && (!strings.Contains(body, `go_version="`+runtime.Version()+`"`) ||
-				!strings.Contains(body, `version="`+BuildVersion+`"`) || strings.Contains(body, "compat-version")) {
+			if tc.status != http.StatusOK {
+				return
+			}
+			if !strings.Contains(body, `go_version="`+runtime.Version()+`"`) ||
+				!strings.Contains(body, `version="`+BuildVersion+`"`) || strings.Contains(body, "compat-version") {
 				t.Fatalf("unexpected operator identity: %s", body)
+			}
+			for _, name := range []string{"go_gc_gogc_percent", "go_gc_gomemlimit_bytes", "go_sched_gomaxprocs_threads"} {
+				if !strings.Contains(body, "\n"+name+" ") {
+					t.Errorf("missing runtime metric %s", name)
+				}
 			}
 		})
 	}

@@ -51,7 +51,7 @@ func TestHTTPBackendConfigOpensMultipleGroups(t *testing.T) {
 	if len(cfg.BackendGroups) != 2 || cfg.BackendGroups[0].MaxResponseBytes != 4096 {
 		t.Fatalf("unexpected backend groups: %+v", cfg.BackendGroups)
 	}
-	_, closeBackend, err := openBackend(cfg, "")
+	_, closeBackend, err := openHTTPBackends(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

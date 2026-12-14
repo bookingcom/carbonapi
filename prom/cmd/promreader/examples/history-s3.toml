@@ -1,0 +1,50 @@
+[common]
+# Preserve GOMAXPROCS from the reader's runtime environment.
+max-cpu = 0
+metric-endpoint = "local"
+
+[whisper]
+enabled = false
+[tcp]
+enabled = false
+[udp]
+enabled = false
+[pickle]
+enabled = false
+[grpc]
+enabled = false
+[carbonlink]
+enabled = false
+[buckyd]
+enabled = false
+[dump]
+enabled = false
+[input-log]
+enabled = false
+
+[carbonserver]
+enabled = true
+listen = "127.0.0.1:0"
+
+[v2]
+enabled = true
+prom-read-only = true
+prom-select-workers = 4
+prom-cache-shards = 16
+
+[v2.prom-history.tenants."example.team"]
+sync-interval = "15m"
+max-index-age = "1h"
+deletion-delay = "2h"
+index-lookup-cache-bytes = 134217728
+
+[v2.prom-history.tenants."example.team".s3]
+bucket = "example-mimir-blocks"
+prefix = "example.team"
+region = "us-east-1"
+cache-dir = "/var/cache/promreader/history/example.team"
+header-cache-bytes = 1073741824
+page-cache-bytes = 536870912
+disk-page-cache-bytes = 8589934592
+index-sections-cache-bytes = 103079215104
+startup-timeout = "12m"
