@@ -154,6 +154,24 @@ required for the composite and rejected in HTTP mode.
 | `GOMEMLIMIT` | Positive bytes with an optional `B`, `KiB`, `MiB`, `GiB` or `TiB` suffix, or `off`. A nonempty value wins over go-carbon's existing memory budget in composite mode. With the variable unset, composite mode uses 70% of an explicit, nonzero `[common] memory-budget`. With neither set, it uses half of the smaller of host RAM and the cgroup limit when discoverable. HTTPS mode uses Go's default with the variable unset. |
 | `prometheus.admission` | Frontend active and queued query limits. When admission is enabled and both capacity and queue are full, new evaluations are rejected. Select workers in the TOML govern storage-side work within an evaluation. |
 
+Set `prometheus.compactor_blocks_retention_period_by_tenant` to the same
+durations as the storage retention policy. The reader loads the map from its
+YAML configuration at startup. An omitted tenant or a period of `0s` disables
+the query cutoff for that tenant.
+
+```yaml
+prometheus:
+  allowed_tenants: [example]
+  compactor_blocks_retention_period_by_tenant:
+    example: 720h
+```
+
+The `/prometheus/api/v1/` query routes evaluate a crossing range from the
+cutoff and return an empty matrix for fully expired instant and range queries.
+Remote read clamps crossing subqueries and passes fully expired subqueries
+through to storage. Label names, label values and series discovery continue to
+use the requested bounds.
+
 Size the Go soft limit against peak live heap under representative query
 concurrency. The 2,826 MiB profile came from the sum of two measured process
 budgets, 2,033 MiB for storage and 793 MiB for the frontend, each sized at roughly
