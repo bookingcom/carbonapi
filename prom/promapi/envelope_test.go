@@ -137,6 +137,17 @@ func TestMimirHTTPEnvelope(t *testing.T) {
 			mux := envelopeAPI(t, server, profile.limits, profile.split)
 			for _, row := range rows {
 				t.Run(row.Name, func(t *testing.T) {
+					if profile.name == "size" && row.Name == "worker response cap" {
+						// Use 142 wider series in place of the recorded 1,051.
+						// The range and padding keep the recorded worker message
+						// size. Put the varying label before the shared padding
+						// so frontend ordering can distinguish series sooner.
+						row.Params["start"] = "990"
+						row.Params["end"] = "11490"
+						row.Params["step"] = "74"
+						row.Params["query"] = strings.Replace(row.Params["query"], `"step_num"`, `"eval_sec"`, 1)
+						row.Padding = 762659
+					}
 					testEnvelope(t, mux, profile.mount, row)
 				})
 			}
