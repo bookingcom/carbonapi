@@ -18,6 +18,7 @@ type SelectRequest struct {
 	KeepSourceSeries   bool
 	SampleRemoteRead   bool
 	AcceptXOR          bool
+	AcceptSourceChunks bool
 	MaxChunkBytes      int64 // HTTP header, applied to the original source chunks.
 	JoinLabels         []string
 	JoinKeys           []string

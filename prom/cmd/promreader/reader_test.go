@@ -274,7 +274,7 @@ func TestSelectHTTPDifferential(t *testing.T) {
 				if err == nil {
 					if _, ok := res.Body.(promapi.SelectRows); ok {
 						typed++
-						if r.Header.Get(prom.SelectChunksHeader) == "xor" {
+						if r.Header.Get(prom.SelectChunksHeader) == prom.SelectSourceChunksMode {
 							chunkReads++
 						}
 					}

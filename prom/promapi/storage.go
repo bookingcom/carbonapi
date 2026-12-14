@@ -31,6 +31,7 @@ type queryable struct {
 	instant            bool
 	remoteRead         bool
 	readXOR            bool
+	readBatch          bool
 	readSamplesLeft    *int
 }
 
@@ -233,6 +234,12 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 				// Enhanced reads have private state. Retry from the original
 				// bounds and matcher order before exposing any rows or error.
 				return q.selectSeries(ctx, hints, matchers, alignedStart, nil, proof)
+			}
+		case req.AcceptXOR:
+			var source storage.SeriesSet
+			source, err = q.selectStreamSeries(ctx, b, req, func(in promwire.Series) error { return visit(in, false) })
+			if source != nil {
+				return source
 			}
 		case alignedStart == nil:
 			err = b.selectSeries(ctx, req, func(in promwire.Series) error { return visit(in, false) })

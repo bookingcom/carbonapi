@@ -50,7 +50,7 @@ func TestRemoteReadNegotiatedSelectChunks(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mux := routedReadTestAPI(t, QueryLimits{MaxSamples: tc.limit}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/prom/v1/select" || r.Header.Get("X-Prom-Select-Chunks") != "xor" {
+				if r.URL.Path != "/prom/v1/select" || r.Header.Get("X-Prom-Select-Chunks") != "source" {
 					t.Errorf("unexpected select negotiation: %s %v", r.URL.Path, r.Header)
 				}
 				w.Header().Set("Content-Type", promwire.ContentType)
