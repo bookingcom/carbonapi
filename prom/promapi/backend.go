@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 
 	"github.com/bookingcom/carbonapi/prom/promapi/internal/promwire"
+	"github.com/go-graphite/go-carbon/prom"
 	"github.com/prometheus/prometheus/promql"
 )
 
@@ -227,8 +228,10 @@ func (b backend) readSelectWithCapabilities(ctx context.Context, path string, re
 	if req.SampleRemoteRead {
 		r.Header.Set("X-Prom-Select-Remote-Read", "1")
 	}
-	if req.AcceptXOR {
-		r.Header.Set("X-Prom-Select-Chunks", "xor")
+	if req.AcceptSourceChunks {
+		r.Header.Set(prom.SelectChunksHeader, prom.SelectSourceChunksMode)
+	} else if req.AcceptXOR {
+		r.Header.Set(prom.SelectChunksHeader, "xor")
 	}
 	if req.Range.Function != "" {
 		r.Header.Set(selectAggregateHeader, selectRangeMode)

@@ -16,6 +16,7 @@ import (
 	"github.com/prometheus/prometheus/promql"
 	"github.com/prometheus/prometheus/storage"
 	"github.com/prometheus/prometheus/tsdb/chunkenc"
+	"github.com/prometheus/prometheus/tsdb/chunks"
 )
 
 const readRequestLimit = 1 << 20
@@ -148,6 +149,7 @@ func (a *API) read(w http.ResponseWriter, r *http.Request, frontend bool) {
 		remoteRead: true, readSamplesLeft: &remaining}
 	if format == prompb.ReadRequest_STREAMED_XOR_CHUNKS {
 		q.readXOR = true
+		q.readBatch = len(req.Queries) > 1
 		serveReadStream(w, r.WithContext(ctx), q, req, matchers)
 		return
 	}
@@ -277,20 +279,30 @@ func serveReadStream(w http.ResponseWriter, r *http.Request, q queryable, req *p
 		compressed = &encodingWriter{ResponseWriter: w, encoding: "gzip", minimum: minimum}
 		out = compressed
 	}
-	started := false
+	var frames readFrameBuffer
+	var started, source bool
 	writeFrame := func(data []byte) error {
+		first := !started
 		started = true
 		if err := remote.WriteFrame(out, data); err != nil {
 			return err
 		}
-		if compressed == nil {
+		// Send the first frame promptly. The HTTP writer can coalesce the
+		// remaining source frames, including many small gap-only series.
+		if compressed == nil && (first || !source) {
 			flusher.Flush()
 		}
 		return nil
 	}
 	for i, query := range req.Queries {
+		source = false
 		err := selectRead(r.Context(), q, query, matchers[i], func(s storage.Series, mint, maxt int64) error {
-			return streamReadSeries(r.Context(), writeFrame, int64(i), s, mint, maxt)
+			_, source = s.(*sourceChunkSeries)
+			if source {
+				// Select already applied the window to chunk membership.
+				mint, maxt = math.MinInt64, math.MaxInt64
+			}
+			return frames.streamReadSeries(r.Context(), writeFrame, int64(i), s, mint, maxt)
 		})
 		if err != nil {
 			if started {
@@ -300,6 +312,9 @@ func serveReadStream(w http.ResponseWriter, r *http.Request, q queryable, req *p
 			w.Header().Del("Content-Type")
 			writeReadError(w, err)
 			return
+		}
+		if source && compressed == nil {
+			flusher.Flush()
 		}
 	}
 	if compressed != nil {
@@ -338,7 +353,7 @@ func (it *readBoundedIterator) Next() chunkenc.ValueType {
 		typ = it.Iterator.Next()
 	}
 	it.count++
-	if typ != chunkenc.ValNone && it.Iterator.AtT() > it.maxt {
+	if it.maxt != math.MaxInt64 && typ != chunkenc.ValNone && it.Iterator.AtT() > it.maxt {
 		return chunkenc.ValNone
 	}
 	return typ
@@ -351,16 +366,25 @@ func (it *readBoundedIterator) Err() error {
 	return it.Iterator.Err()
 }
 
-func streamReadSeries(ctx context.Context, writeFrame func([]byte) error, index int64, s storage.Series, mint, maxt int64) error {
-	series := &prompb.ChunkedSeries{Labels: prompb.FromLabels(s.Labels(), nil)}
+type readFrameBuffer struct {
+	labels []prompb.Label
+	chunks []prompb.Chunk
+	data   []byte
+	iter   chunks.Iterator
+}
+
+func (b *readFrameBuffer) streamReadSeries(ctx context.Context, writeFrame func([]byte) error, index int64, s storage.Series, mint, maxt int64) error {
+	b.labels = prompb.FromLabels(s.Labels(), b.labels)
+	series := &prompb.ChunkedSeries{Labels: b.labels, Chunks: b.chunks}
 	response := prompb.ChunkedReadResponse{QueryIndex: index, ChunkedSeries: []*prompb.ChunkedSeries{series}}
 	budget := readFrameBytes
 	for _, l := range series.Labels {
 		budget -= l.Size()
 	}
 	remaining := budget
-	iter := storage.NewSeriesToChunkEncoder(readBoundedSeries{Series: s, ctx: ctx, mint: mint, maxt: maxt}).Iterator(nil)
-	var data []byte
+	// NewSeriesSetToChunkSet uses this same encoder for each merged series.
+	iter := storage.NewSeriesToChunkEncoder(readBoundedSeries{Series: s, ctx: ctx, mint: mint, maxt: maxt}).Iterator(b.iter)
+	b.iter = iter
 	for next := iter.Next(); next; {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -375,19 +399,21 @@ func streamReadSeries(ctx context.Context, writeFrame func([]byte) error, index 
 			continue
 		}
 		size := response.Size()
-		if cap(data) < size {
-			data = make([]byte, size)
+		if cap(b.data) < size {
+			b.data = make([]byte, size)
 		} else {
-			data = data[:size]
+			b.data = b.data[:size]
 		}
-		if _, err := response.MarshalToSizedBuffer(data); err != nil {
+		if _, err := response.MarshalToSizedBuffer(b.data); err != nil {
 			return err
 		}
-		if err := writeFrame(data); err != nil {
+		if err := writeFrame(b.data); err != nil {
 			return err
 		}
+		clear(series.Chunks)
 		series.Chunks = series.Chunks[:0]
 		remaining = budget
 	}
+	b.chunks = series.Chunks
 	return iter.Err()
 }

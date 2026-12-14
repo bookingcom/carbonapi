@@ -58,6 +58,10 @@ func (t localSelectTransport) RoundTrip(req *http.Request) (*http.Response, erro
 		retry.Body = body
 		return t.wire.RoundTrip(retry)
 	}
+	if result.ChunkSeries != nil {
+		body := localSourceChunks{ReadCloser: http.NoBody, rows: result.ChunkSeries}
+		return &http.Response{StatusCode: w.status, Header: w.header, Body: body}, nil
+	}
 	rows := &localRows{ReadCloser: http.NoBody, ctx: req.Context(), rows: result.Series}
 	var body io.ReadCloser = rows
 	if result.Range != nil {
@@ -203,6 +207,13 @@ func (r *localRows) readSelectRows(visit func(promapi.SelectRow) error, rangeRes
 	}
 	return nil
 }
+
+type localSourceChunks struct {
+	io.ReadCloser
+	rows []prom.SelectChunkSeries
+}
+
+func (r localSourceChunks) SelectSourceChunks() []prom.SelectChunkSeries { return r.rows }
 
 // Each result owns its immutable samples. The frontend keeps the slice after the
 // transport releases the row, and each evaluator creates its own iterator.

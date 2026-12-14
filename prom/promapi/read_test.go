@@ -119,12 +119,16 @@ func fixtureReadAPI(t *testing.T, data []prompb.TimeSeries, limits QueryLimits, 
 	return routedReadTestAPI(t, limits, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		if err != nil || r.URL.Path != "/prom/v1/select" || r.Method != http.MethodPost ||
-			r.Header.Get(TenantHeader) != "demo" || r.Header.Get("X-Prom-Select-Metadata") != "chunks" {
+			r.Header.Get(TenantHeader) != "demo" {
 			t.Errorf("unexpected select request: %s %s (%v)", r.Method, r.URL.Path, err)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		wantSampleRead := r.Header.Get("X-Prom-Select-Chunks") != "xor"
+		mode := r.Header.Get("X-Prom-Select-Chunks")
+		if hasMetadata := r.Header.Get("X-Prom-Select-Metadata") == "chunks"; hasMetadata != (mode != "source") {
+			t.Errorf("source metadata request = %t with chunk mode %q", hasMetadata, mode)
+		}
+		wantSampleRead := mode == ""
 		if sampleRead := r.Header.Get("X-Prom-Select-Remote-Read") == "1"; sampleRead != wantSampleRead {
 			t.Errorf("sample remote read header = %t, want %t", sampleRead, wantSampleRead)
 		}
