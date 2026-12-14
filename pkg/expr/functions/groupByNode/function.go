@@ -72,10 +72,16 @@ func (f *groupByNode) Do(ctx context.Context, e parser.Expr, from, until int32, 
 		nodes := strings.Split(metric, ".")
 		nodeKey := make([]string, 0, len(fields))
 		for _, f := range fields {
-			if f < 0 || f >= len(nodes) {
+			// A negative index counts from the end of the metric name, like the
+			// rest of the Graphite functions do.
+			index := f
+			if index < 0 {
+				index += len(nodes)
+			}
+			if index < 0 || index >= len(nodes) {
 				return nil, fmt.Errorf("%s: %w: %d", e.Target(), parser.ErrInvalidArgumentValue, f)
 			}
-			nodeKey = append(nodeKey, nodes[f])
+			nodeKey = append(nodeKey, nodes[index])
 		}
 		node := strings.Join(nodeKey, ".")
 		if len(groups[node]) == 0 {
