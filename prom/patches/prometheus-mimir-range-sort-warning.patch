@@ -1,0 +1,61 @@
+--- a/vendor/github.com/prometheus/prometheus/promql/engine.go
++++ b/vendor/github.com/prometheus/prometheus/promql/engine.go
+@@ -2164,9 +2164,4 @@
+ 		}
+ 
+-		// Emit a warning when sort is used for range queries.
+-		if (e.Func.Name == "sort" || e.Func.Name == "sort_desc" || e.Func.Name == "sort_by_label" || e.Func.Name == "sort_by_label_desc") && ev.startTimestamp != ev.endTimestamp {
+-			warnings.Add(annotations.NewSortInRangeQueryWarning(e.PositionRange()))
+-		}
+-
+ 		if !matrixArg {
+ 			// Does not have a matrix argument.
+--- /dev/null
++++ b/vendor/github.com/prometheus/prometheus/promql/mimir_sort_compat_test.go
+@@ -0,0 +1,46 @@
++package promql_test
++
++import (
++	"testing"
++	"time"
++
++	"github.com/prometheus/prometheus/promql"
++	"github.com/prometheus/prometheus/promql/parser"
++	"github.com/prometheus/prometheus/storage"
++)
++
++func TestMimirRangeSortAnnotations(t *testing.T) {
++	engine := promql.NewEngine(promql.EngineOpts{
++		Parser:     parser.NewParser(parser.Options{EnableExperimentalFunctions: true}),
++		MaxSamples: 100,
++		Timeout:    time.Second,
++	})
++	queryable := &storage.MockQueryable{MockQuerier: storage.NoopQuerier()}
++	start := time.Unix(1, 0)
++	for _, expr := range []string{
++		`sort(vector(1))`,
++		`sort_desc(vector(1))`,
++		`sort_by_label(vector(1), "job")`,
++		`sort_by_label_desc(vector(1), "job")`,
++	} {
++		t.Run(expr, func(t *testing.T) {
++			query, err := engine.NewRangeQuery(t.Context(), queryable, nil, expr, start, start.Add(time.Second), time.Second)
++			if err != nil {
++				t.Fatal(err)
++			}
++			defer query.Close()
++			result := query.Exec(t.Context())
++			matrix, err := result.Matrix()
++			if err != nil {
++				t.Fatal(err)
++			}
++			if len(matrix) != 1 || len(matrix[0].Floats) != 2 || matrix[0].Floats[0].F != 1 || matrix[0].Floats[1].F != 1 {
++				t.Fatalf("unexpected result %v", matrix)
++			}
++			warnings, infos := result.Warnings.AsStrings(expr, 10, 10)
++			if len(warnings) != 0 || len(infos) != 0 {
++				t.Fatalf("warnings = %q, infos = %q, want neither for a sorted range", warnings, infos)
++			}
++		})
++	}
++}
