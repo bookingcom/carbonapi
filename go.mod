@@ -28,7 +28,7 @@ require (
 	go.opentelemetry.io/contrib/instrumentation/github.com/gorilla/mux/otelmux v0.72.0
 	go.uber.org/zap v1.28.0
 	gonum.org/v1/gonum v0.17.0
-	google.golang.org/grpc v1.85.0
+	google.golang.org/grpc v1.86.0
 	gopkg.in/yaml.v2 v2.4.0
 )
 
