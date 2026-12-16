@@ -1,0 +1,171 @@
+--- a/vendor/github.com/prometheus/prometheus/util/annotations/annotations.go
++++ b/vendor/github.com/prometheus/prometheus/util/annotations/annotations.go
+@@ -16,7 +16,6 @@
+ import (
+ 	"errors"
+ 	"fmt"
+-	"time"
+ 
+ 	"github.com/prometheus/common/model"
+ 
+@@ -323,71 +322,22 @@
+ }
+ 
+ type histogramQuantileForcedMonotonicityErr struct {
+-	PositionRange                 posrange.PositionRange
+-	Err                           error
+-	Query                         string
+-	minTs, maxTs                  int64
+-	minBucket, maxBucket, maxDiff float64
+-	count                         int
+-}
+-
+-func (e *histogramQuantileForcedMonotonicityErr) Error() string {
+-	if e.Query == "" {
+-		return e.Err.Error()
+-	}
+-	startTime := time.Unix(e.minTs/1000, 0).UTC().Format(time.RFC3339)
+-	endTime := time.Unix(e.maxTs/1000, 0).UTC().Format(time.RFC3339)
+-	return fmt.Sprintf("%s, from buckets %g to %g, with a max diff of %.2g, over %d samples from %s to %s (%s)", e.Err, e.minBucket, e.maxBucket, e.maxDiff, e.count+1, startTime, endTime, e.PositionRange.StartPosInput(e.Query, 0))
+-}
+-
+-func (e *histogramQuantileForcedMonotonicityErr) Unwrap() error {
+-	return e.Err
++	annoErr
+ }
+ 
+-func (e *histogramQuantileForcedMonotonicityErr) SetQuery(query string) {
+-	e.Query = query
+-}
+-
+-func (e *histogramQuantileForcedMonotonicityErr) Merge(other error) error {
+-	o := &histogramQuantileForcedMonotonicityErr{}
+-	ok := errors.As(other, &o)
+-	if !ok {
+-		return e
+-	}
+-	if e.Err.Error() != o.Err.Error() {
+-		return e
+-	}
+-	if e.minTs < o.minTs {
+-		o.minTs = e.minTs
+-	}
+-	if e.maxTs > o.maxTs {
+-		o.maxTs = e.maxTs
+-	}
+-	if e.minBucket < o.minBucket {
+-		o.minBucket = e.minBucket
+-	}
+-	if e.maxBucket > o.maxBucket {
+-		o.maxBucket = e.maxBucket
+-	}
+-	if e.maxDiff > o.maxDiff {
+-		o.maxDiff = e.maxDiff
+-	}
+-	o.count += e.count + 1
+-	return o
++// Merge keeps the first source position when the same message is emitted again.
++func (*histogramQuantileForcedMonotonicityErr) Merge(previous error) error {
++	return previous
+ }
+ 
+ // NewHistogramQuantileForcedMonotonicityInfo is used when the input (classic histograms) to
+ // histogram_quantile needs to be forced to be monotonic.
+-func NewHistogramQuantileForcedMonotonicityInfo(metricName string, pos posrange.PositionRange, ts int64, minBucket, maxBucket, maxDiff float64) error {
+-	return &histogramQuantileForcedMonotonicityErr{
++// Mimir 3.0.1 reports the metric and source position without per-step repair details.
++func NewHistogramQuantileForcedMonotonicityInfo(metricName string, pos posrange.PositionRange) error {
++	return &histogramQuantileForcedMonotonicityErr{annoErr{
+ 		PositionRange: pos,
+ 		Err:           maybeAddMetricName(HistogramQuantileForcedMonotonicityInfo, metricName),
+-		minTs:         ts,
+-		maxTs:         ts,
+-		minBucket:     minBucket,
+-		maxBucket:     maxBucket,
+-		maxDiff:       maxDiff,
+-	}
++	}}
+ }
+ 
+ // NewIncompatibleTypesInBinOpInfo is used if binary operators act on a
+--- a/vendor/github.com/prometheus/prometheus/promql/functions.go
++++ b/vendor/github.com/prometheus/prometheus/promql/functions.go
+@@ -2208,13 +2208,13 @@
+ 	// Deal with classic histograms that have already been filtered for conflicting native histograms.
+ 	for _, mb := range enh.signatureToMetricWithBuckets {
+ 		if len(mb.buckets) > 0 {
+-			quantile, forcedMonotonicity, _, minBucket, maxBucket, maxDiff := BucketQuantile(q, mb.buckets)
++			quantile, forcedMonotonicity, _, _, _, _ := BucketQuantile(q, mb.buckets)
+ 			if forcedMonotonicity {
+ 				metricName := ""
+ 				if enh.enableDelayedNameRemoval {
+ 					metricName = getMetricName(mb.metric)
+ 				}
+-				annos.Add(annotations.NewHistogramQuantileForcedMonotonicityInfo(metricName, args[1].PositionRange(), enh.Ts, minBucket, maxBucket, maxDiff))
++				annos.Add(annotations.NewHistogramQuantileForcedMonotonicityInfo(metricName, args[1].PositionRange()))
+ 			}
+ 
+ 			if !enh.enableDelayedNameRemoval {
+@@ -2290,13 +2290,13 @@
+ 		// Deal with classic histograms that have already been filtered for conflicting native histograms.
+ 		for _, mb := range enh.signatureToMetricWithBuckets {
+ 			if len(mb.buckets) > 0 {
+-				hq, forcedMonotonicity, _, minBucket, maxBucket, maxDiff := BucketQuantile(q, mb.buckets)
++				hq, forcedMonotonicity, _, _, _, _ := BucketQuantile(q, mb.buckets)
+ 				if forcedMonotonicity {
+ 					metricName := ""
+ 					if enh.enableDelayedNameRemoval {
+ 						metricName = getMetricName(mb.metric)
+ 					}
+-					annos.Add(annotations.NewHistogramQuantileForcedMonotonicityInfo(metricName, args[0].PositionRange(), enh.Ts, minBucket, maxBucket, maxDiff))
++					annos.Add(annotations.NewHistogramQuantileForcedMonotonicityInfo(metricName, args[0].PositionRange()))
+ 				}
+ 
+ 				if !enh.enableDelayedNameRemoval {
+--- /dev/null
++++ b/vendor/github.com/prometheus/prometheus/util/annotations/mimir_compat_test.go
+@@ -0,0 +1,44 @@
++package annotations
++
++import (
++	"slices"
++	"testing"
++
++	"github.com/prometheus/prometheus/promql/parser/posrange"
++)
++
++func TestMimirHistogramQuantileForcedMonotonicityInfo(t *testing.T) {
++	const text = "PromQL info: input to histogram_quantile needed to be fixed for monotonicity (see https://prometheus.io/docs/prometheus/latest/querying/functions/#histogram_quantile)"
++	for _, tc := range []struct {
++		name, query, metric, want string
++		positions                 []posrange.Pos
++	}{
++		{
++			name: "named instant input", query: "histogram_quantile(0.5, broken_bucket)",
++			metric: "broken_bucket", positions: []posrange.Pos{24},
++			want: text + ` for metric name "broken_bucket" (1:25)`,
++		},
++		{
++			name: "unnamed weekly replay shape", query: "histogram_quantile(0.95,  sum by (le) (rate(broken_bucket[5m])))",
++			positions: []posrange.Pos{25, 25, 25}, want: text + " (1:26)",
++		},
++		{
++			name:      "same info at distinct positions",
++			query:     "histogram_quantile(0.5, broken_bucket) or histogram_quantile(0.95, broken_bucket)",
++			positions: []posrange.Pos{24, 67, 24, 67}, want: text + " (1:25)",
++		},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			var got Annotations
++			for _, position := range tc.positions {
++				var step Annotations
++				step.Add(NewHistogramQuantileForcedMonotonicityInfo(tc.metric, posrange.PositionRange{Start: position}))
++				got.Merge(step)
++			}
++			warnings, infos := got.AsStrings(tc.query, 0, 0)
++			if len(warnings) != 0 || !slices.Equal(infos, []string{tc.want}) {
++				t.Fatalf("warnings = %q, infos = %q, want one info %q", warnings, infos, tc.want)
++			}
++		})
++	}
++}

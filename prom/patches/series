@@ -60,3 +60,5 @@ prometheus-strict-evaluation-sample-limit.patch
 prometheus-strict-chunk-select-metadata.patch
 prometheus-bounded-select-demand.patch
 prometheus-borrow-pushed-zero-grids.patch
+prometheus-mimir-monotonicity-info.patch
+prometheus-mimir-range-sort-warning.patch
