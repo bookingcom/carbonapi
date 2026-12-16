@@ -59,6 +59,16 @@ func TestReadinessProbeConfig(t *testing.T) {
 	}
 }
 
+func TestReadinessWaitsForHistory(t *testing.T) {
+	historyErr := errors.New("history tenant: bucket index corrupted")
+	ready := &readiness{historyReady: func() error { return historyErr }}
+	checkReaderReady(t, ready, 503, "backend is starting\n")
+	ready.backend.Store(uint32(readinessOK))
+	checkReaderReady(t, ready, 503, "history tenant: bucket index corrupted\n")
+	historyErr = nil
+	checkReaderReady(t, ready, 200, "ready")
+}
+
 func TestReadinessBeforeBackendStarts(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -70,7 +80,7 @@ func TestReadinessBeforeBackendStarts(t *testing.T) {
 	done := make(chan error, 1)
 	cfg := readerConfig{Prefix: "/edge"}
 	go func() {
-		done <- serveReader(ctx, listener, cfg, func() (*promapi.API, func(bool), error) {
+		done <- serveReader(ctx, listener, cfg, preparedBackend{open: func() (*promapi.API, func(bool), error) {
 			close(openStarted)
 			select {
 			case <-opened:
@@ -78,7 +88,7 @@ func TestReadinessBeforeBackendStarts(t *testing.T) {
 				return nil, nil, ctx.Err()
 			}
 			return &promapi.API{}, func(bool) {}, nil
-		})
+		}})
 	}()
 	<-openStarted
 	client := &http.Client{Timeout: time.Second}

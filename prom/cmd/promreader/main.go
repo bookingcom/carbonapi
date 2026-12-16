@@ -54,7 +54,7 @@ func run(ctx context.Context, config, backend string) error {
 	if err := validateRuntimeSettings(); err != nil {
 		return err
 	}
-	open, err := prepareBackend(cfg, backend)
+	prepared, err := prepareBackend(cfg, backend)
 	if err != nil {
 		return err
 	}
@@ -68,14 +68,19 @@ func run(ctx context.Context, config, backend string) error {
 		}
 		return fmt.Errorf("listen for Prometheus requests: %w", err)
 	}
-	return serveReader(ctx, listener, cfg, open)
+	return serveReader(ctx, listener, cfg, prepared)
 }
 
-type backendOpener func() (*promapi.API, func(bool), error)
+type preparedBackend struct {
+	open         func() (*promapi.API, func(bool), error)
+	historyReady func() error
+}
 
-func serveReader(ctx context.Context, listener net.Listener, cfg readerConfig, open backendOpener) error {
+func serveReader(ctx context.Context, listener net.Listener, cfg readerConfig, backend preparedBackend) error {
 	defer listener.Close()
-	ready := &readiness{probes: make([]atomic.Uint32, len(cfg.ReadinessProbes))}
+	ready := &readiness{
+		probes: make([]atomic.Uint32, len(cfg.ReadinessProbes)), historyReady: backend.historyReady,
+	}
 	var handler atomic.Pointer[http.Handler]
 	starting := readerHandler(nil, cfg, ready)
 	handler.Store(&starting)
@@ -89,7 +94,7 @@ func serveReader(ctx context.Context, listener net.Listener, cfg readerConfig, o
 	errs := make(chan error, 1)
 	go func() { errs <- server.Serve(listener) }()
 
-	api, closeBackend, err := open()
+	api, closeBackend, err := backend.open()
 	if err != nil {
 		return err
 	}
@@ -124,28 +129,33 @@ func serveReader(ctx context.Context, listener net.Listener, cfg readerConfig, o
 	return err
 }
 
-func prepareBackend(cfg readerConfig, backend string) (backendOpener, error) {
+func prepareBackend(cfg readerConfig, backend string) (preparedBackend, error) {
 	if cfg.BackendMode == "http" {
 		if backend != "" {
-			return nil, errors.New("backend_mode: http cannot be combined with -inproc-backend")
+			return preparedBackend{}, errors.New("backend_mode: http cannot be combined with -inproc-backend")
 		}
 		// Construct and validate the clients before binding. They first make
 		// network requests during readiness checks.
 		api, closeBackend, err := openHTTPBackends(cfg)
 		if err != nil {
-			return nil, err
+			return preparedBackend{}, err
 		}
-		return func() (*promapi.API, func(bool), error) { return api, closeBackend, nil }, nil
+		return preparedBackend{open: func() (*promapi.API, func(bool), error) { return api, closeBackend, nil }}, nil
 	}
 	if backend == "" {
-		return nil, errors.New("-inproc-backend is required unless backend_mode: http is configured")
+		return preparedBackend{}, errors.New("-inproc-backend is required unless backend_mode: http is configured")
 	}
 
 	app, err := sealedBackend(backend)
 	if err != nil {
-		return nil, err
+		return preparedBackend{}, err
 	}
-	return func() (*promapi.API, func(bool), error) { return openInProcessBackend(cfg, app) }, nil
+	return preparedBackend{
+		open: func() (*promapi.API, func(bool), error) { return openInProcessBackend(cfg, app) },
+		historyReady: func() error {
+			return app.Carbonserver.PromHistoryReady()
+		},
+	}, nil
 }
 
 func openInProcessBackend(cfg readerConfig, app *carbon.App) (*promapi.API, func(bool), error) {
