@@ -39,6 +39,13 @@ func TestSubstr(t *testing.T) {
 		['metric1', 'foo', 'bar']
 		>>> a[0:-1]
 		['metric1', 'foo', 'bar']
+		>>> b = ["metric1", "foo", "bar", "baz", "qux"]
+		>>> b[2:-1]
+		['bar', 'baz']
+		>>> b[3:-1]
+		['baz']
+		>>> b[-3:-1]
+		['bar', 'baz']
 	*/
 	tests := []th.EvalTestItem{
 		{
@@ -79,6 +86,30 @@ func TestSubstr(t *testing.T) {
 				{"metric1.foo.bar.baz", 0, 1}: {types.MakeMetricData("metric1.foo.bar.baz", []float64{1, 2, 3, 4, 5}, 1, now32)},
 			},
 			[]*types.MetricData{types.MakeMetricData("metric1.foo.bar",
+				[]float64{1, 2, 3, 4, 5}, 1, now32)},
+		},
+		{
+			"substr(metric1.foo.bar.baz.qux, 2, -1)",
+			map[parser.MetricRequest][]*types.MetricData{
+				{"metric1.foo.bar.baz.qux", 0, 1}: {types.MakeMetricData("metric1.foo.bar.baz.qux", []float64{1, 2, 3, 4, 5}, 1, now32)},
+			},
+			[]*types.MetricData{types.MakeMetricData("bar.baz",
+				[]float64{1, 2, 3, 4, 5}, 1, now32)},
+		},
+		{
+			"substr(metric1.foo.bar.baz.qux, 3, -1)",
+			map[parser.MetricRequest][]*types.MetricData{
+				{"metric1.foo.bar.baz.qux", 0, 1}: {types.MakeMetricData("metric1.foo.bar.baz.qux", []float64{1, 2, 3, 4, 5}, 1, now32)},
+			},
+			[]*types.MetricData{types.MakeMetricData("baz",
+				[]float64{1, 2, 3, 4, 5}, 1, now32)},
+		},
+		{
+			"substr(metric1.foo.bar.baz.qux, -3, -1)",
+			map[parser.MetricRequest][]*types.MetricData{
+				{"metric1.foo.bar.baz.qux", 0, 1}: {types.MakeMetricData("metric1.foo.bar.baz.qux", []float64{1, 2, 3, 4, 5}, 1, now32)},
+			},
+			[]*types.MetricData{types.MakeMetricData("bar.baz",
 				[]float64{1, 2, 3, 4, 5}, 1, now32)},
 		},
 	}

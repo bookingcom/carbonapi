@@ -51,6 +51,7 @@ func (f *substr) Do(ctx context.Context, e parser.Expr, from, until int32, value
 	for _, a := range args {
 		metric := helper.ExtractMetric(a.Name)
 		nodes := strings.Split(metric, ".")
+		nodesCount := len(nodes)
 		realStartField := startField
 		if startField != 0 {
 			if startField < 0 {
@@ -67,10 +68,7 @@ func (f *substr) Do(ctx context.Context, e parser.Expr, from, until int32, value
 		if stopField != 0 {
 			realStopField := stopField
 			if stopField < 0 {
-				realStopField = len(nodes) + stopField
-				if realStartField > 0 {
-					realStopField++
-				}
+				realStopField = nodesCount + stopField
 			}
 			if realStopField < 0 || realStopField <= realStartField || realStopField-realStartField > len(nodes) {
 				return nil, parser.ParseError("stop out of range")
