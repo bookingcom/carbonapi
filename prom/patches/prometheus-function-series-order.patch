@@ -1,0 +1,93 @@
+diff --git a/vendor/github.com/prometheus/prometheus/promql/engine.go b/vendor/github.com/prometheus/prometheus/promql/engine.go
+--- a/vendor/github.com/prometheus/prometheus/promql/engine.go
++++ b/vendor/github.com/prometheus/prometheus/promql/engine.go
+@@ -2693,6 +2693,10 @@ func (ev *evaluator) evalExpression(ctx context.Context, expr parser.Expr) (pars
+ 					return ev.evalWithMetadata(ctx, expr)
+ 				}
+ 			}
++		case *parser.Call:
++			if (e.Func.Name == "histogram_quantile" || e.Func.Name == "histogram_fraction") && ev.startTimestamp == ev.endTimestamp {
++				return ev.evalWithMetadata(ctx, expr)
++			}
+ 		case *parser.BinaryExpr:
+ 			// Even a provably unique instant join orders its results using
+ 			// the full metadata counts and traversal order of both operands.
+@@ -6452,6 +6456,10 @@ func (ev *evaluator) mqeNeedsMetadata(expr parser.Expr, mat Matrix) bool {
+ 	case *parser.BinaryExpr:
+ 		return len(mat) == 0 || changed(e.LHS) || changed(e.RHS) || ev.startTimestamp != ev.endTimestamp || e.VectorMatching != nil || e.Op.IsComparisonOperator() && !e.ReturnBool
+ 	case *parser.Call:
++		switch e.Func.Name {
++		case "histogram_quantile", "histogram_fraction", "absent", "absent_over_time":
++			return true
++		}
+ 		for _, arg := range e.Args {
+ 			if (arg.Type() == parser.ValueTypeVector || arg.Type() == parser.ValueTypeMatrix) && (changed(arg) || len(mat) != ev.mqeMetadata.completed[arg].count) {
+ 				return true
+@@ -6611,15 +6619,23 @@ func (ev *evaluator) mqeSeriesMetadata(expr parser.Expr, mat Matrix) ([]labels.L
+ 		if metadata, ok := ev.mqeMetadata.series[e]; ok {
+ 			return metadata, true
+ 		}
+-		if e.Func.Name == "sort" || e.Func.Name == "sort_desc" || e.Func.Name == "sort_by_label" || e.Func.Name == "sort_by_label_desc" {
++		switch e.Func.Name {
++		case "sort", "sort_desc", "sort_by_label", "sort_by_label_desc":
+ 			return actual()
++		case "absent", "absent_over_time":
++			// A single output series is planned even when it has no points.
++			return []labels.Labels{createLabelsForAbsentFunction(e.Args[0])}, true
++		case "histogram_quantile":
++			return ev.mqeHistogramMetadata(e.Args[1])
++		case "histogram_fraction":
++			return ev.mqeHistogramMetadata(e.Args[2])
+ 		}
+ 		for _, arg := range e.Args {
+ 			if arg.Type() != parser.ValueTypeVector && arg.Type() != parser.ValueTypeMatrix {
+ 				continue
+ 			}
+ 			inner, known := ev.mqeExprMetadata(arg)
+-			if !known || e.Func.Name == "label_replace" || e.Func.Name == "label_join" || e.Func.Name == "histogram_quantile" || e.Func.Name == "absent" || e.Func.Name == "absent_over_time" {
++			if !known || e.Func.Name == "label_replace" || e.Func.Name == "label_join" {
+ 				return nil, false
+ 			}
+ 			metadata := slices.Clone(inner)
+@@ -6674,6 +6690,41 @@ func vectorMatchKeyBytes(matching *parser.VectorMatching, buf []byte, reuseBuffe
+ 	}
+ }
+ 
++// A native histogram keeps its input position. A classic histogram can
++// be emitted after its last bucket, even if a bucket has no usable samples.
++// Headers do not specify a sample type, so a bucket header can also be the
++// label set of a native histogram.
++func (ev *evaluator) mqeHistogramMetadata(arg parser.Expr) ([]labels.Labels, bool) {
++	input, known := ev.mqeExprMetadata(arg)
++	if !known {
++		return nil, false
++	}
++	metadata := make([]labels.Labels, 0, len(input))
++	seen := make(map[string]struct{}, len(input))
++	builder := labels.NewBuilder(labels.EmptyLabels())
++	appendUnseen := func(ls labels.Labels) {
++		key := ls.MapKey()
++		if _, ok := seen[key]; !ok {
++			seen[key] = struct{}{}
++			metadata = append(metadata, ls)
++		}
++	}
++	for i := len(input) - 1; i >= 0; i-- {
++		ls := input[i]
++		if !ev.enableDelayedNameRemoval {
++			ls = ls.DropReserved(schema.IsMetadataLabel)
++		}
++		appendUnseen(ls)
++		if ls.Has(labels.BucketLabel) {
++			builder.Reset(ls)
++			builder.Del(labels.BucketLabel)
++			appendUnseen(builder.Labels())
++		}
++	}
++	slices.Reverse(metadata)
++	return metadata, true
++}
++
+ func mqeBinaryMetadata(e *parser.BinaryExpr, left, right []labels.Labels) []labels.Labels {
+ 	matching := e.VectorMatching
+ 	key := vectorMatchKeyBytes(matching, nil, true)
