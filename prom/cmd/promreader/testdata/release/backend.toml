@@ -1,0 +1,35 @@
+[common]
+max-cpu = 2
+metric-endpoint = "local"
+
+[whisper]
+enabled = false
+[tcp]
+enabled = false
+[udp]
+enabled = false
+[pickle]
+enabled = false
+[grpc]
+enabled = false
+[carbonlink]
+enabled = false
+[buckyd]
+enabled = false
+[dump]
+enabled = false
+[input-log]
+enabled = false
+
+[carbonserver]
+enabled = true
+listen = "127.0.0.1:0"
+
+[v2]
+enabled = true
+prom-read-only = true
+prom-parts-path = %q
+
+[v2.prom-history.tenants.%q]
+file-bucket = %q
+cutover-ms = %d

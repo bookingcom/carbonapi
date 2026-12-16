@@ -17,3 +17,17 @@ build:
 test:
 	$(GO) test -mod=vendor -tags=slicelabels ./promapi/...
 	$(GO) test -mod=vendor -tags=promreader ./cmd/promreader
+
+.PHONY: prom-release-smoke
+# Pass the binary directory as a test argument so Go never caches a release run.
+prom-release-smoke:
+	@set -eu; export GOWORK=off; \
+	bins=$${PROM_RELEASE_SMOKE_BIN_DIR:-}; \
+	if [ -z "$$bins" ]; then \
+		bins=$$(mktemp -d "$${TMPDIR:-/tmp}/promreader-smoke.XXXXXXXX"); \
+		trap 'rm -rf -- "$$bins"' EXIT; \
+		$(GO) build -mod=vendor -tags=promreader -o "$$bins/promreader" ./cmd/promreader; \
+	fi; \
+	bins=$$(cd -- "$$bins" && pwd); \
+	$(GO) test -mod=vendor -tags=promreader -v -timeout 10s -run '^TestPromReleaseSmoke$$' \
+		./cmd/promreader -args -prom-release-smoke-bin-dir "$$bins"

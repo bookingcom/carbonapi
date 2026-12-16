@@ -1,0 +1,7 @@
+listen: %q
+prometheus:
+  allowed_tenants: [%s]
+  engine: strict
+  query_timeout: 1s
+  max_query_length: 3h
+  split_queries_by_interval: 24h
