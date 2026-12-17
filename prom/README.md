@@ -74,8 +74,14 @@ refresh publishes a complete new view while existing requests finish on their
 previous view. Align `max-index-age` and `deletion-delay` with the reference
 Mimir deployment. Leave the missing-index scan fallback disabled for Mimir
 parity. Allow at least the configured S3 startup timeout in your startup probe.
-Set the YAML split interval to the reference route's value. The example uses
-`24h` for the query frontend. Use `0s` for a direct querier.
+For query frontend parity, call `/prometheus/api/v1/query` or
+`/prometheus/api/v1/query_range` with a `24h` split interval. For direct
+querier parity, call `/api/v1/query` or `/api/v1/query_range` with a `0s`
+split interval. Prepend the optional listener `prefix` to either route.
+With `prefix: /prometheus`, the frontend is
+`/prometheus/prometheus/api/v1/query`. The two routes can encode the same
+instant-vector timestamp differently. For example, the frontend emits
+`1797292928.5` and the direct route emits `1797292928.500`.
 
 The example uses four Select workers, 16 sealed-cache shards where a sealed
 inventory is also present, and admits 16 active queries with 48 queued. Per
