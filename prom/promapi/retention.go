@@ -25,6 +25,13 @@ func (a *API) retentionCutoff(frontend bool, tenant string, sources []string) ti
 	return time.UnixMilli(time.Now().Add(-period).UnixMilli()).UTC()
 }
 
+func (a *API) queryLookbackCutoff() time.Time {
+	if window := a.discovery.MaxQueryLookback; window > 0 {
+		return time.Now().Add(-window).Truncate(time.Millisecond)
+	}
+	return time.Time{}
+}
+
 func (a *API) writeExpiredQuery(w http.ResponseWriter, r *http.Request) {
 	format := negotiateQueryFormat(strings.Join(r.Header.Values("Accept"), ","))
 	a.writeQueryResult(w, &promql.Result{Value: promql.Matrix{}}, "", 0, format, true, false, nil)

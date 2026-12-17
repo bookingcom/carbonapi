@@ -8,6 +8,8 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -281,5 +283,75 @@ func TestSourceReadFrameSplitAndCancel(t *testing.T) {
 	}, 0, s, 1001, 1001)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("got %v, want context cancellation", err)
+	}
+}
+
+func TestRemoteReadChunkByteBoundary(t *testing.T) {
+	const rejection = "the query exceeded the aggregated chunks size limit (limit: 33 bytes) (err-mimir-max-chunks-bytes-per-query). Consider reducing the time range and/or number of series selected by the query. One way to reduce the number of selected series is to add more label matchers to the query. Otherwise, to adjust the related per-tenant limit, configure -querier.max-fetched-chunk-bytes-per-query, or contact your service administrator.\n"
+	query := fixtureQuery(1000, 1000, "demo_float")
+	for _, tc := range []struct {
+		name        string
+		stream      bool
+		declines    bool
+		bothSources bool
+	}{
+		{name: "samples"},
+		{name: "source chunks", stream: true},
+		{name: "legacy chunks", stream: true, declines: true},
+		{name: "both sources", stream: true, bothSources: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := &prompb.ReadRequest{Queries: []*prompb.Query{query}}
+			if tc.stream {
+				request.AcceptedResponseTypes = []prompb.ReadRequest_ResponseType{prompb.ReadRequest_STREAMED_XOR_CHUNKS}
+			}
+			body := encodeReadFixture(t, request)
+			for _, cap := range []int64{33, 34, 35} {
+				mux := routedReadTestAPI(t, QueryLimits{MaxFetchedChunkBytes: cap}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if got := r.Header.Get(selectChunkBytesHeader); got != strconv.FormatInt(cap, 10) {
+						t.Errorf("chunk byte limit header = %q, want %d", got, cap)
+					}
+					source := r.Header.Get(prom.SelectChunksHeader) == prom.SelectSourceChunksMode
+					if source && tc.declines {
+						http.Error(w, "unsupported option", http.StatusBadRequest)
+						return
+					}
+					if cap < 34 {
+						if tc.bothSources {
+							w.Header().Set(selectLimitSourceHeader, "head,store")
+						}
+						http.Error(w, "per-tenant limit exceeded: max_fetched_chunk_bytes_per_query (limit: 33)", http.StatusBadRequest)
+						return
+					}
+					w.Header().Set("Content-Type", promwire.ContentType)
+					w.Header().Set(selectChunkBytesHeader, "34")
+					if source {
+						w.Header().Set(prom.SelectChunksHeader, prom.SelectSourceChunksMode)
+						_, _ = w.Write(sourceSelectBody(t))
+						return
+					}
+					_, _ = w.Write([]byte{8, 1})
+				}))
+				got := invokeRead(mux, "/prometheus/api/v1/read", body, "identity")
+				switch {
+				case cap == 33:
+					want := rejection
+					if tc.bothSources {
+						want = "2 errors: " + strings.TrimSuffix(rejection, "\n") + "; " + rejection
+					}
+					if got.Code != 400 || got.Body.String() != want {
+						t.Fatalf("cap 33: %d %q", got.Code, got.Body)
+					}
+				case tc.stream:
+					if got.Code != 200 || got.Body.Len() != 0 {
+						t.Fatalf("cap %d: %d %x", cap, got.Code, got.Body.Bytes())
+					}
+				default:
+					if got.Code != 200 || !bytes.Equal(got.Body.Bytes(), []byte{2, 4, 10, 0}) {
+						t.Fatalf("cap %d: %d %x", cap, got.Code, got.Body.Bytes())
+					}
+				}
+			}
+		})
 	}
 }

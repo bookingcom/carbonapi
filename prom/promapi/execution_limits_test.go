@@ -6,8 +6,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"testing"
+	"time"
 )
 
 func TestEngineSampleLimitUsesSelectedEvaluator(t *testing.T) {
@@ -134,10 +136,48 @@ func TestFetchedChunkByteLimitFollowsJoinDemand(t *testing.T) {
 			got := strictFixtureRequest("", "query", "sum by (key) (demo_input) / 2 * on (key) "+tc.right).serve(mux)
 			want := empty
 			if tc.code != http.StatusOK {
-				want = fmt.Sprintf(`{"status":"error","errorType":"execution","error":%q}`, fetchedChunkBytesLimitError(1).Error())
+				want = fmt.Sprintf(`{"status":"error","errorType":"execution","error":%q}`, (fetchedChunkBytesLimitError{limit: 1}).Error())
 			}
 			if got.Code != tc.code || got.Body.String() != want {
 				t.Fatalf("got %d %s, want %d %s", got.Code, got.Body, tc.code, want)
+			}
+		})
+	}
+}
+
+func TestStrictInstantSubqueryLength(t *testing.T) {
+	const accepted = `{"status":"success","data":{"resultType":"vector","result":[]}}`
+	const rejected = `{"status":"error","errorType":"execution","error":"the query time range exceeds the limit (query length: 24h1m59.999s, limit: 24h0m0s) (err-mimir-max-query-length). To adjust the related per-tenant limit, configure -querier.max-partial-query-length, or contact your service administrator."}`
+	for _, test := range []struct {
+		name    string
+		partial time.Duration
+		status  int
+		want    string
+	}{
+		{"total allows expanded selectors", 0, http.StatusOK, accepted},
+		{"partial charges the expanded selector", 24 * time.Hour, http.StatusUnprocessableEntity, rejected},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			api, err := NewWithFrontendOptions(nil, []string{"demo"}, nil, 24*time.Hour,
+				DiscoveryOptions{}, QueryLimits{MaxLength: 24 * time.Hour, MaxTotalLength: 24 * time.Hour, MaxPartialLength: test.partial},
+				FrontendOptions{Engine: "strict"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mux := http.NewServeMux()
+			api.RegisterQueries(mux, "")
+			params := url.Values{
+				"query": {"sum_over_time(increase(missing[2m])[86400s:])"},
+				"time":  {"1704067200"},
+			}
+			for _, prefix := range []string{"", "/prometheus"} {
+				req := httptest.NewRequest(http.MethodGet, prefix+"/api/v1/query?"+params.Encode(), nil)
+				req.Header.Set(TenantHeader, "demo")
+				w := httptest.NewRecorder()
+				mux.ServeHTTP(w, req)
+				if w.Code != test.status || w.Body.String() != test.want {
+					t.Fatalf("%s returned %d %s, want %d %s", prefix, w.Code, w.Body, test.status, test.want)
+				}
 			}
 		})
 	}

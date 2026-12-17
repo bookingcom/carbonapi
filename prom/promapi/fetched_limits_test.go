@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/prometheus/prometheus/prompb"
 )
 
 const daySeriesLimitSHA256 = "00f56f531730ed3fb602cbdaad4358378027f8fe893778cf748ba3015e375f12"
@@ -90,6 +92,33 @@ func TestHistoricalFetchLimitEnvelopes(t *testing.T) {
 			want := fmt.Sprintf(`{"status":"error","errorType":%q,"error":%q}`, kind, tc.message)
 			if got.Code != tc.code || got.Body.String() != want {
 				t.Fatalf("got %d %s, want %d %s", got.Code, got.Body, tc.code, want)
+			}
+		})
+	}
+}
+
+func TestRemoteReadFetchedSeriesEnvelopeBySource(t *testing.T) {
+	const bare = "the query exceeded the maximum number of series (limit: 2 series) (err-mimir-max-series-per-query). Consider reducing the time range and/or number of series selected by the query. One way to reduce the number of selected series is to add more label matchers to the query. Otherwise, to adjust the related per-tenant limit, configure -querier.max-fetched-series-per-query, or contact your service administrator.\n"
+	const gateway = "rpc error: code = Code(422) desc = expand series set: rpc error: code = Code(422) desc = "
+	query := fixtureQuery(1000, 1000, "demo_float")
+	for _, tc := range []struct {
+		name, source, body string
+		status             int
+	}{
+		{"head", "head", bare, 400},
+		{"store gateway", "", gateway + bare, 500},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := routedReadTestAPI(t, QueryLimits{}, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set(selectLimitSourceHeader, tc.source)
+				http.Error(w, "per-tenant limit exceeded: max_fetched_series_per_query (limit: 2)", http.StatusBadRequest)
+			}))
+			for _, offers := range [][]prompb.ReadRequest_ResponseType{nil, {prompb.ReadRequest_STREAMED_XOR_CHUNKS}} {
+				body := encodeReadFixture(t, &prompb.ReadRequest{Queries: []*prompb.Query{query}, AcceptedResponseTypes: offers})
+				got := invokeRead(mux, "/prometheus/api/v1/read", body, "identity")
+				if got.Code != tc.status || got.Body.String() != tc.body {
+					t.Fatalf("got %d %q, want %d %q", got.Code, got.Body, tc.status, tc.body)
+				}
 			}
 		})
 	}

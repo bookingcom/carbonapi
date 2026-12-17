@@ -39,7 +39,7 @@ func splitQueryByInterval(start, end, step, width int64) []rangeSplit {
 // splitSelector admits only a bare selector and rate over a range selector
 // for a single metric. These expressions have no dependency on the overall
 // evaluation range. In particular, @ modifiers and subqueries run whole.
-func splitSelector(stmt *parser.EvalStmt) (metric string, ok bool) {
+func splitSelector(stmt *parser.EvalStmt, frontendLimits bool) (metric string, ok bool) {
 	var selector *parser.VectorSelector
 	window := stmt.LookbackDelta
 	switch expr := stmt.Expr.(type) {
@@ -67,10 +67,11 @@ func splitSelector(stmt *parser.EvalStmt) (metric string, ok bool) {
 	default:
 		return "", false
 	}
-	// With wider steps, adjacent select windows may leave gaps in the
-	// whole-query read, which could change backend errors or sample limits.
+	// The strict frontend checks fetch limits on each partition. Wider steps
+	// can leave gaps between their fetch windows. The other routes preserve
+	// whole-query storage admission.
 	return metric, selector.Timestamp == nil && selector.OriginalOffsetExpr == nil &&
-		!selector.Anchored && !selector.Smoothed && stmt.Interval <= window
+		!selector.Anchored && !selector.Smoothed && (frontendLimits || stmt.Interval <= window)
 }
 
 var errUnsafeRangeSplit = errors.New("range partition requires whole-query evaluation")
@@ -90,7 +91,7 @@ func (a *API) splitRange(ctx context.Context, q queryable, opts promql.QueryOpts
 	if a.splitInterval == 0 || stmt.Start.Nanosecond()%int(time.Millisecond) != 0 || stmt.End.Nanosecond()%int(time.Millisecond) != 0 {
 		return nil
 	}
-	metric, safe := splitSelector(stmt)
+	metric, safe := splitSelector(stmt, frontend && a.engineMode == "strict")
 	if !safe {
 		return nil
 	}

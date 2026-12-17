@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/bookingcom/carbonapi/prom/promapi/internal/remote"
 	"github.com/golang/snappy"
@@ -116,6 +117,7 @@ func (a *API) read(w http.ResponseWriter, r *http.Request, frontend bool) {
 		return
 	}
 	cutoff := a.retentionCutoff(frontend, tenant, nil)
+	lookback := a.queryLookbackCutoff()
 	matchers := make([][]*labels.Matcher, len(req.Queries))
 	for i, query := range req.Queries {
 		if query == nil || query.EndTimestampMs < query.StartTimestampMs {
@@ -129,6 +131,28 @@ func (a *API) read(w http.ResponseWriter, r *http.Request, frontend bool) {
 		}
 		if !cutoff.IsZero() {
 			clampRemoteRead(query, cutoff.UnixMilli())
+		}
+		if !lookback.IsZero() {
+			if query.EndTimestampMs < lookback.UnixMilli() {
+				query.StartTimestampMs, query.EndTimestampMs = 1, 0
+				query.Hints = nil
+				continue
+			}
+			clampRemoteRead(query, lookback.UnixMilli())
+		}
+		span := time.UnixMilli(query.EndTimestampMs).Sub(time.UnixMilli(query.StartTimestampMs))
+		if err := a.limits.validateTotalLength(span); err != nil {
+			if frontend {
+				var selector []string
+				for _, matcher := range matchers[i] {
+					selector = append(selector, matcher.String())
+				}
+				writeError(w, http.StatusBadRequest, "bad_data",
+					fmt.Errorf("remote read error (matchers_%d: {%s}): %w", i, strings.Join(selector, ","), err))
+			} else {
+				writeReadError(w, err)
+			}
+			return
 		}
 		if err := a.limits.validateReadRange(query.StartTimestampMs, query.EndTimestampMs); err != nil {
 			writeReadError(w, err)
@@ -149,8 +173,13 @@ func (a *API) read(w http.ResponseWriter, r *http.Request, frontend bool) {
 	}
 	defer release()
 	remaining := a.limits.defaults().MaxSamples
+	if a.engineMode == "strict" {
+		// The strict evaluator does not use the Prometheus engine sample cap.
+		// Keep the default Remote Read safety budget independent of that flag.
+		remaining = maxSamples
+	}
 	q := queryable{tenant: tenant, backends: a.backends, limits: a.limits,
-		remoteRead: true, readSamplesLeft: &remaining}
+		remoteRead: true, readSamplesLeft: &remaining, mimirQueryEngine: a.engineMode == "strict"}
 	if format == prompb.ReadRequest_STREAMED_XOR_CHUNKS {
 		q.readXOR = true
 		q.readBatch = len(req.Queries) > 1
@@ -255,11 +284,15 @@ func writeReadError(w http.ResponseWriter, err error) {
 	var limit *queryLimitError
 	var samples promql.ErrTooManySamples
 	var fetched fetchedSeriesLimitError
+	var chunks fetchedChunksLimitError
+	var chunkBytes fetchedChunkBytesLimitError
 	var status *selectHTTPError
 	switch {
 	case errors.As(err, &limit):
 		code = limit.code
-	case errors.As(err, &samples), errors.As(err, &fetched):
+	case errors.As(err, &fetched), errors.As(err, &chunks), errors.As(err, &chunkBytes):
+		code = http.StatusBadRequest
+	case errors.As(err, &samples):
 		code = http.StatusUnprocessableEntity
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &status) &&
 		status.code == http.StatusGatewayTimeout && status.message == backendQueryTimeout:

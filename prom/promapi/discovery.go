@@ -183,6 +183,10 @@ func (a *API) discover(w http.ResponseWriter, r *http.Request, path string, fron
 		q.start = max(q.start, time.Now().Add(-window).UnixMilli())
 	}
 	if path == selectPath {
+		if err := a.limits.validatePartialRange(q.start, q.end, http.StatusUnprocessableEntity); err != nil {
+			a.writeEvaluationError(w, err)
+			return
+		}
 		a.writeSeries(w, ctx, q, limit)
 	} else {
 		a.writeLabels(w, ctx, q, path, name, limit)
@@ -403,16 +407,27 @@ func (e seriesLimitError) Error() string {
 	return fmt.Sprintf("the query exceeded the max_series_query_limit limit (limit: %d) (err-mimir-max-series-query-limit)", int(e))
 }
 
+type labelConsistencyError string
+
+func (e labelConsistencyError) Error() string {
+	return "failed to fetch some blocks (err-mimir-store-consistency-check-failed). The failed blocks are: " + string(e)
+}
+
 func writeDiscoveryError(w http.ResponseWriter, err error) {
 	var admission discoveryAdmissionError
 	if errors.As(err, &admission) {
 		writeAdmissionError(w, admission.error, false)
 		return
 	}
+	var consistency labelConsistencyError
 	var exceeded seriesLimitError
+	var seriesLimit fetchedSeriesLimitError
+	var gatewayLimit storeGatewayLimitError
 	var status *selectHTTPError
 	switch {
-	case errors.As(err, &exceeded):
+	case errors.As(err, &consistency):
+		writeError(w, http.StatusUnprocessableEntity, "execution", consistency)
+	case errors.As(err, &exceeded), errors.As(err, &seriesLimit), errors.As(err, &gatewayLimit):
 		writeQueryError(w, err)
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		writeQueryError(w, err)

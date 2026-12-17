@@ -54,20 +54,27 @@ const selectChunkBytesHeader = "X-Prom-Select-Chunk-Bytes"
 
 func (b backend) selectWithChunkBytes(ctx context.Context, req promwire.SelectRequest, remaining *int64, visit func(promwire.Series) error) error {
 	return b.readSelectWithCapabilities(ctx, selectPath, req, selectDecoder(req, visit), 0, 0, func(header http.Header) error {
-		values := header.Values(selectChunkBytesHeader)
-		if len(values) != 1 {
-			return errors.New("select backend did not confirm source chunk byte accounting")
-		}
-		n, err := strconv.ParseInt(values[0], 10, 64)
-		if err != nil || n < 0 {
-			return errors.New("invalid select source chunk byte count")
-		}
-		if n > *remaining {
-			return fetchedChunkBytesLimitError(req.MaxChunkBytes)
-		}
-		*remaining -= n
-		return nil
+		return chargeSelectChunkBytes(header, req.MaxChunkBytes, remaining)
 	})
+}
+
+func chargeSelectChunkBytes(header http.Header, limit int64, remaining *int64) error {
+	if limit == 0 {
+		return nil
+	}
+	values := header.Values(selectChunkBytesHeader)
+	if len(values) != 1 {
+		return errors.New("select backend did not confirm source chunk byte accounting")
+	}
+	n, err := strconv.ParseInt(values[0], 10, 64)
+	if err != nil || n < 0 {
+		return errors.New("invalid select source chunk byte count")
+	}
+	if n > *remaining {
+		return fetchedChunkBytesLimitError{limit: limit}
+	}
+	*remaining -= n
+	return nil
 }
 
 const selectCapabilitiesHeader = "X-Prom-Select-Capabilities"
@@ -228,6 +235,9 @@ func (b backend) readSelectWithCapabilities(ctx context.Context, path string, re
 	if req.SampleRemoteRead {
 		r.Header.Set("X-Prom-Select-Remote-Read", "1")
 	}
+	if req.MimirQueryEngine {
+		r.Header.Set("X-Prom-Select-Query-Engine", "mimir")
+	}
 	if req.AcceptSourceChunks {
 		r.Header.Set(prom.SelectChunksHeader, prom.SelectSourceChunksMode)
 	} else if req.AcceptXOR {
@@ -275,8 +285,8 @@ func (b backend) readSelectWithCapabilities(ctx context.Context, path string, re
 	}
 	if resp.StatusCode != http.StatusOK {
 		// Keep the diagnostic bounded and accept only recognized query-limit
-		// responses from sample reads. Backend error pages stay private.
-		query := path == selectPath && !req.LabelsOnly
+		// responses from Select. Backend error pages stay private.
+		query := path == selectPath
 		limitStatus := resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity
 		if query && limitStatus {
 			if typed, ok := resp.Body.(selectLimitResponse); ok {
@@ -290,6 +300,11 @@ func (b backend) readSelectWithCapabilities(ctx context.Context, path string, re
 		var message string
 		if readErr == nil && len(body) <= 4096 {
 			message = strings.TrimSuffix(string(body), "\n")
+		}
+		if limitStatus && path == labelNamesPath && backendSeriesLimit(message) > 0 {
+			if blocks := resp.Header.Get("X-Prom-Label-Limit-Blocks"); blocks != "" {
+				return labelConsistencyError(blocks)
+			}
 		}
 		if query {
 			if limitStatus {

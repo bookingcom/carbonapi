@@ -15,7 +15,7 @@ func TestTenantExperimentalFunctions(t *testing.T) {
 	const matrix = `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{},"values":[[1704067395,"1"],[1704067410,"1"]]}]}}`
 
 	a, err := NewWithFrontendOptions(nil, []string{"demo", "enabled", "selective", "mixed", "space"}, nil, 24*time.Hour,
-		DiscoveryOptions{TenantFederationMaxTenants: 4}, QueryLimits{MaxTotalLength: 3 * time.Hour}, FrontendOptions{
+		DiscoveryOptions{TenantFederationMaxTenants: 4}, QueryLimits{MaxTotalLength: 3 * time.Hour, MaxLength: 2 * time.Hour}, FrontendOptions{
 			Engine: "strict", ParseCache: ParseCacheOptions{MaxEntries: 128, MaxBytes: 1 << 20},
 			ExperimentalFunctions: map[string]string{"enabled": "all", "selective": "limit_ratio", "mixed": "limitk,info", "space": "limitk, info"},
 		})
@@ -112,6 +112,14 @@ func TestTenantExperimentalFunctions(t *testing.T) {
 			fmt.Sprintf(denied, "limitk", "demo"))
 		request(t, ranged, "enabled", "("+expression+")[1m:15s]", paramsFor("query_range"), 400,
 			bad+`query expression produces a range vector, but expression for range queries must produce an instant vector or scalar"}`)
+	})
+
+	t.Run("experimental admission precedes selector length", func(t *testing.T) {
+		const path = "/prometheus/api/v1/query"
+		const expr = "limitk(1, sum_over_time(binary_float[3h]))"
+		request(t, path, "demo", expr, paramsFor("query"), 400, fmt.Sprintf(denied, "limitk", "demo"))
+		request(t, path, "enabled", expr, paramsFor("query"), 422,
+			`{"status":"error","errorType":"execution","error":"the query exceeded the max_query_length limit (limit: 2h0m0s) (err-mimir-max-query-length)"}`)
 	})
 
 	t.Run("other routes", func(t *testing.T) {

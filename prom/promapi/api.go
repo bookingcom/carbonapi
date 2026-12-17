@@ -188,8 +188,14 @@ func (a *API) serveQuery(w http.ResponseWriter, r *http.Request, frontend, range
 		return
 	}
 	q := queryable{tenant: tenant, sources: sources, backends: a.backends, limits: a.limits,
-		sourceSeriesLimits: a.sourceSeriesLimits}.forTenant(tenant)
+		sourceSeriesLimits: a.sourceSeriesLimits, mimirQueryEngine: a.engineMode == "strict"}.forTenant(tenant)
 	cutoff := a.retentionCutoff(frontend, tenant, sources)
+	if lookback := a.queryLookbackCutoff(); !lookback.IsZero() {
+		q.lookbackCutoff = lookback.UnixMilli()
+		if lookback.After(cutoff) {
+			cutoff = lookback
+		}
+	}
 	query := a.queryInstant
 	if ranged {
 		query = a.evaluateRange
@@ -245,7 +251,7 @@ func (a *API) queryInstant(w http.ResponseWriter, r *http.Request, q queryable, 
 		return
 	}
 	defer query.Close()
-	if err := a.limits.validateQuery(query.Statement().(*parser.EvalStmt), frontend, r.Form.Get("lookback_delta") != ""); err != nil {
+	if err := a.validateQuery(query.Statement().(*parser.EvalStmt), frontend, r.Form.Get("lookback_delta") != ""); err != nil {
 		a.writeEvaluationError(w, err)
 		return
 	}
