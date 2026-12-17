@@ -47,13 +47,19 @@ func engineCompatData() []engineFixtureSeries {
 // encodeEngineFixture emits only the samples inside the engine's inclusive
 // fetch bounds. PromQL applies its own open-left window at every evaluation.
 func encodeEngineFixture(data []engineFixtureSeries, request []byte, window rangeSplit) []byte {
-	payload := []byte{0x08, 0x01}
-	for i := len(data) - 1; i >= 0; i-- {
-		input := data[i]
+	return encodeFilteredEngineFixture(data, window, func(input engineFixtureSeries) bool {
 		matcher := fixtureBytes(nil, 1, []byte("__name__"))
 		matcher = fixtureBytes(matcher, 2, []byte(input.metric))
 		matcher = fixtureBytes(matcher, 3, []byte("="))
-		if !strings.Contains(string(request), string(fixtureBytes(nil, 3, matcher))) {
+		return strings.Contains(string(request), string(fixtureBytes(nil, 3, matcher)))
+	})
+}
+
+func encodeFilteredEngineFixture(data []engineFixtureSeries, window rangeSplit, match func(engineFixtureSeries) bool) []byte {
+	payload := []byte{0x08, 0x01}
+	for i := len(data) - 1; i >= 0; i-- {
+		input := data[i]
+		if !match(input) {
 			continue
 		}
 		var points []byte
