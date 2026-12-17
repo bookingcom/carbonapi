@@ -44,9 +44,9 @@ func (a *API) evaluateRange(w http.ResponseWriter, r *http.Request, q queryable,
 	}
 	defer cancel()
 
-	expression, err := a.queryExpression(r.Form.Get("query"), frontend)
+	expression, err := a.queryExpression(r.Form.Get("query"), q, frontend, end.Sub(start))
 	if err != nil {
-		writeInvalidParam(w, "query", err)
+		writeError(w, http.StatusBadRequest, "bad_data", err)
 		return
 	}
 	if !cutoff.IsZero() {
@@ -66,7 +66,7 @@ func (a *API) evaluateRange(w http.ResponseWriter, r *http.Request, q queryable,
 	defer query.Close()
 	stmt := query.Statement().(*parser.EvalStmt)
 
-	if err := a.limits.validateQuery(stmt, !frontend && r.Form.Get("lookback_delta") != ""); err != nil {
+	if err := a.limits.validateQuery(stmt, frontend, r.Form.Get("lookback_delta") != ""); err != nil {
 		a.writeEvaluationError(w, err)
 		return
 	}

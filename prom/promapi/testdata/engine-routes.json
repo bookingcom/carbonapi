@@ -44,21 +44,25 @@
     }
   },
   {
-    "name": "canonical gated",
+    "name": "canonical range",
     "endpoint": "query_range",
     "query": "double_exponential_smoothing(demo_window[1s],0.2,0.1)",
     "direct": {
-      "status": 400,
-      "body": "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"invalid parameter \\\"query\\\": 1:1: parse error: function \\\"double_exponential_smoothing\\\" is not enabled\"}"
+      "status": 200,
+      "body": "{\"status\":\"success\",\"data\":{\"resultType\":\"matrix\",\"result\":[{\"metric\":{},\"values\":[[11,\"5.6000000000000005\"],[11.700,\"5\"]]}]}}"
     }
   },
   {
-    "name": "experimental gated",
+    "name": "frontend experimental gate",
     "endpoint": "query",
     "query": "info(demo_window)",
     "direct": {
+      "status": 200,
+      "body": "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{\"__name__\":\"demo_window\"},\"value\":[11,\"4\"]}]}}"
+    },
+    "frontend": {
       "status": 400,
-      "body": "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"invalid parameter \\\"query\\\": 1:1: parse error: function \\\"info\\\" is not enabled\"}"
+      "body": "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"invalid parameter \\\"query\\\": function \\\"info\\\" is not enabled for tenant demo\"}"
     }
   },
   {

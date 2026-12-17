@@ -5,35 +5,73 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/bookingcom/carbonapi/prom/promapi/promqlcompat"
 	"github.com/prometheus/prometheus/promql/parser"
 	"github.com/prometheus/prometheus/promql/parser/posrange"
 )
 
-var queryParser = promqlcompat.NewParser(parser.Options{})
-
-var formatParser = promqlcompat.NewParser(parser.Options{
-	EnableExperimentalFunctions: true,
-	ExperimentalDurationExpr:    true,
-})
+var queryParser = promqlcompat.NewMimirParser()
 
 // queryExpression validates the original input so syntax errors use the
 // caller's positions. Frontend execution and its annotations use the printed
 // expression, as they do when a frontend forwards the parsed query.
-func (a *API) queryExpression(expression string, frontend bool) (string, error) {
+func (a *API) queryExpression(expression string, q queryable, frontend bool, span time.Duration) (string, error) {
 	if err := a.limits.validateExpressionSize(expression); err != nil {
-		return "", err
+		return "", invalidParam("query", err)
 	}
 	if !frontend {
 		return expression, nil
 	}
 	expr, err := a.parser.ParseExpr(expression)
 	if err != nil {
+		return "", invalidParam("query", err)
+	}
+	if err := a.limits.validateTotalLength(span); err != nil {
 		return "", err
 	}
+	if err := a.validateExperimentalFunctions(expr, q); err != nil {
+		return "", invalidParam("query", err)
+	}
 	return promqlcompat.Reprint(expression, expr), nil
+}
+
+func (a *API) validateExperimentalFunctions(expr parser.Expr, q queryable) error {
+	tenants := q.sources
+	if len(tenants) == 0 {
+		tenants = []string{q.tenant}
+	}
+	// Mimir can report different disabled functions for the same query. AST
+	// order gives a stable choice among the functions it can name.
+	var denied error
+	parser.Inspect(expr, func(node parser.Node, _ []parser.Node) error {
+		var name string
+		switch n := node.(type) {
+		case *parser.Call:
+			if n.Func.Experimental {
+				name = n.Func.Name
+			}
+		case *parser.AggregateExpr:
+			if n.Op.IsExperimentalAggregator() {
+				name = n.Op.String()
+			}
+		}
+		if name == "" {
+			return nil
+		}
+		for _, tenant := range tenants {
+			allowed := a.experimentalFunctions[tenant]
+			if !slices.Contains(allowed, "all") && !slices.Contains(allowed, name) {
+				denied = fmt.Errorf("function %q is not enabled for tenant %s", name, tenant)
+				return denied
+			}
+		}
+		return nil
+	})
+	return denied
 }
 
 func (a *API) formatQuery(w http.ResponseWriter, r *http.Request) {
@@ -65,7 +103,7 @@ func (a *API) formatQueryRoute(w http.ResponseWriter, r *http.Request, frontend 
 		return
 	}
 	defer release()
-	expr, err := formatParser.ParseExpr(expression)
+	expr, err := queryParser.ParseExpr(expression)
 	if err != nil {
 		writeInvalidParam(w, "query", formatParseError(expression, err))
 		return
