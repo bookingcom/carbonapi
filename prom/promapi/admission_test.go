@@ -3,6 +3,7 @@ package promapi
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -113,8 +114,10 @@ func TestQueryAdmissionWire(t *testing.T) {
 
 		// Let one request fill the queue while the running slot is held.
 		waiting := make(chan *httptest.ResponseRecorder, 1)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
 		go func() {
-			waiting <- schedulingRequest(t.Context(), mux, "alpha", "/prometheus/api/v1/query?query=1&time=1000", "", "")
+			waiting <- schedulingRequest(ctx, mux, "alpha", "/prometheus/api/v1/query?query=1", "", "")
 		}()
 		synctest.Wait()
 
@@ -184,4 +187,95 @@ func TestDiscoveryAdmissionUsesActualTenants(t *testing.T) {
 	if w.Code != http.StatusTooManyRequests || w.Body.String() != "too many outstanding requests" {
 		t.Fatalf("federation bypassed beta's cap: %d %s", w.Code, w.Body)
 	}
+}
+
+func TestAdmittedQueryTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name, path string
+		extents    int
+	}{
+		{"instant", "/prometheus/api/v1/query?query=demo_temperature_celsius&time=1000.12", 1},
+		{"range splits", "/prometheus/api/v1/query_range?query=demo_requests_total&start=8&end=13&step=1", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const budget = time.Second
+				a, mux := schedulingAPI(t, QueryLimits{Timeout: budget}, FrontendOptions{
+					Admission: AdmissionOptions{MaxConcurrentQueries: 1, MaxQueuedQueries: 1},
+				})
+				release, err := a.admission.acquire(t.Context(), "alpha")
+				if err != nil {
+					t.Fatal(err)
+				}
+				starts := make(chan time.Duration, tc.extents)
+				a.backends = []backend{{url: "http://store.example.org", client: &http.Client{Transport: schedulingTransport(func(r *http.Request) (*http.Response, error) {
+					deadline, _ := r.Context().Deadline()
+					starts <- time.Until(deadline)
+					// This timer advances only the synctest clock. Multiple
+					// extents take more than one execution budget in total.
+					select {
+					case <-time.After(3 * budget / 4):
+					case <-r.Context().Done():
+						return nil, r.Context().Err()
+					}
+					if tc.extents == 1 {
+						return schedulingSelectResponse(mustHex(t, scalarResponseHex)), nil
+					}
+					raw, err := io.ReadAll(r.Body)
+					if err != nil {
+						return nil, err
+					}
+					window, err := decodeFixtureWindow(raw)
+					if err != nil {
+						return nil, err
+					}
+					return schedulingSelectResponse(fixtureRangeResponse("demo_requests_total", window)), nil
+				})}}}
+
+				done := make(chan *httptest.ResponseRecorder, 1)
+				go func() { done <- schedulingRequest(t.Context(), mux, "alpha", tc.path, "", "") }()
+				synctest.Wait()
+				<-time.After(2 * budget)
+				synctest.Wait()
+				if len(done) != 0 || len(starts) != 0 {
+					t.Fatal("configured execution timeout or evaluation ran while queued")
+				}
+				release()
+				if w := <-done; w.Code != http.StatusOK {
+					t.Fatalf("admitted response: %d %s", w.Code, w.Body)
+				}
+				if got := len(starts); got != tc.extents {
+					t.Fatalf("got %d evaluated extents, want %d", got, tc.extents)
+				}
+				for range tc.extents {
+					if got := <-starts; got != budget {
+						t.Errorf("execution inherited %s, want %s", got, budget)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestDirectQueryTimeoutIncludesAdmission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a, mux := schedulingAPI(t, QueryLimits{Timeout: time.Second}, FrontendOptions{
+			Admission: AdmissionOptions{MaxConcurrentQueries: 1, MaxQueuedQueries: 1},
+		})
+		release, err := a.admission.acquire(t.Context(), "alpha")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+
+		start := time.Now()
+		w := schedulingRequest(t.Context(), mux, "alpha", "/api/v1/query?query=1&time=1000&timeout=2s", "", "")
+		if elapsed := time.Since(start); elapsed != 2*time.Second {
+			t.Fatalf("queued for %s, want the caller limit of 2s", elapsed)
+		}
+		const body = `{"status":"error","errorType":"timeout","error":"query timed out (query_timeout)"}`
+		if w.Code != http.StatusServiceUnavailable || w.Body.String() != body {
+			t.Fatalf("direct caller queued response: %d %s", w.Code, w.Body)
+		}
+	})
 }
