@@ -64,3 +64,4 @@ prometheus-mimir-monotonicity-info.patch
 prometheus-mimir-range-sort-warning.patch
 prometheus-function-series-order.patch
 prometheus-mimir-ratio-sampling.patch
+prometheus-mimir-histogram-annotations.patch
