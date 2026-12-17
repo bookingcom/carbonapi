@@ -1,0 +1,93 @@
+--- a/vendor/github.com/prometheus/prometheus/promql/engine.go
++++ b/vendor/github.com/prometheus/prometheus/promql/engine.go
+@@ -6094,7 +6094,7 @@
+ 	AddRatioSampleWithOffset(ratioLimit, sampleOffset float64) bool
+ }
+ 
+-// HashRatioSampler uses Hash(labels.String()) / maxUint64 as a "deterministic"
++// HashRatioSampler uses the Mimir-compatible label hash divided by maxUint64 as a deterministic
+ // value in [0.0, 1.0].
+ // It is a utility used for limit_ratio aggregations.
+ type HashRatioSampler struct{}
+@@ -6116,7 +6116,7 @@
+ 	const (
+ 		float64MaxUint64 = float64(math.MaxUint64)
+ 	)
+-	return float64(metric.Hash()) / float64MaxUint64
++	return float64(mimirRatioHash(metric)) / float64MaxUint64
+ }
+ 
+ // AddRatioSample returns a bool indicating if the sampling offset for the given sample is
+--- /dev/null
++++ b/vendor/github.com/prometheus/prometheus/promql/mimir_ratio_hash.go
+@@ -0,0 +1,44 @@
++// Copyright The Prometheus Authors
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++// http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++
++//go:build slicelabels || dedupelabels
++
++package promql
++
++import (
++	"github.com/cespare/xxhash/v2"
++	"github.com/prometheus/prometheus/model/labels"
++)
++
++// Mimir's sampler hashes the stringlabels representation. Encode the same
++// sorted name/value pairs for builds using a different label representation.
++func mimirRatioHash(metric *labels.Labels) uint64 {
++	var scratch [1024]byte
++	data := scratch[:0]
++	metric.Range(func(label labels.Label) {
++		data = appendMimirLabelString(data, label.Name)
++		data = appendMimirLabelString(data, label.Value)
++	})
++	return xxhash.Sum64(data)
++}
++
++func appendMimirLabelString(data []byte, value string) []byte {
++	size := len(value)
++	if size < 255 {
++		data = append(data, byte(size))
++	} else {
++		data = append(data, 255, byte(size), byte(size>>8), byte(size>>16))
++	}
++	return append(data, value...)
++}
+--- /dev/null
++++ b/vendor/github.com/prometheus/prometheus/promql/mimir_ratio_hash_stringlabels.go
+@@ -0,0 +1,23 @@
++// Copyright The Prometheus Authors
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++// http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++
++//go:build !slicelabels && !dedupelabels
++
++package promql
++
++import "github.com/prometheus/prometheus/model/labels"
++
++func mimirRatioHash(metric *labels.Labels) uint64 {
++	return metric.Hash()
++}
