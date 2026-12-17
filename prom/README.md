@@ -172,6 +172,23 @@ Remote read clamps crossing subqueries and passes fully expired subqueries
 through to storage. Label names, label values and series discovery continue to
 use the requested bounds.
 
+The query frontend uses
+`prometheus.enabled_promql_experimental_functions_by_tenant` for instant and
+range queries. Copy each tenant's Mimir
+`enabled_promql_experimental_functions` string into this map. Use a
+comma-separated list of function names without spaces or `all`. Omit a tenant
+or set an empty
+string to disable experimental functions for that tenant. A federated query
+requires permission from every tenant in the request.
+
+```yaml
+prometheus:
+  allowed_tenants: [example, explorer]
+  enabled_promql_experimental_functions_by_tenant:
+    example: limitk,limit_ratio
+    explorer: all
+```
+
 Size the Go soft limit against peak live heap under representative query
 concurrency. The 2,826 MiB profile came from the sum of two measured process
 budgets, 2,033 MiB for storage and 793 MiB for the frontend, each sized at roughly

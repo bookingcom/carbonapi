@@ -65,24 +65,22 @@ type queryLimitError struct {
 
 func (e *queryLimitError) Error() string { return e.message }
 
-func (l QueryLimits) validateQuery(stmt *parser.EvalStmt, explicitLookback bool) error {
-	if l.MaxTotalLength > 0 {
+func (l QueryLimits) validateQuery(stmt *parser.EvalStmt, frontend, explicitLookback bool) error {
+	if !frontend && l.MaxTotalLength > 0 {
 		span := stmt.End.Sub(stmt.Start)
 		if stmt.Interval == 0 {
 			mint, maxt := promql.FindMinMaxTime(stmt)
 			span = time.UnixMilli(maxt).Sub(time.UnixMilli(mint))
 		}
-		if span > l.MaxTotalLength {
-			return &queryLimitError{http.StatusBadRequest, fmt.Sprintf(
-				"the total query time range exceeds the limit (query length: %s, limit: %s) (err-mimir-max-total-query-length). To adjust the related per-tenant limit, configure -query-frontend.max-total-query-length, or contact your service administrator.",
-				span, l.MaxTotalLength)}
+		if err := l.validateTotalLength(span); err != nil {
+			return err
 		}
 	}
 	if l.MaxLength == 0 {
 		return nil
 	}
 	lengthStmt := *stmt
-	if !explicitLookback {
+	if frontend || !explicitLookback {
 		lengthStmt.LookbackDelta = time.Millisecond
 	}
 	mint, maxt := promql.FindMinMaxTime(&lengthStmt)
@@ -92,12 +90,19 @@ func (l QueryLimits) validateQuery(stmt *parser.EvalStmt, explicitLookback bool)
 	return nil
 }
 
-func (l QueryLimits) validateReadRange(start, end int64) error {
-	span := time.UnixMilli(end).Sub(time.UnixMilli(start))
+func (l QueryLimits) validateTotalLength(span time.Duration) error {
 	if l.MaxTotalLength > 0 && span > l.MaxTotalLength {
 		return &queryLimitError{http.StatusBadRequest, fmt.Sprintf(
 			"the total query time range exceeds the limit (query length: %s, limit: %s) (err-mimir-max-total-query-length). To adjust the related per-tenant limit, configure -query-frontend.max-total-query-length, or contact your service administrator.",
 			span, l.MaxTotalLength)}
+	}
+	return nil
+}
+
+func (l QueryLimits) validateReadRange(start, end int64) error {
+	span := time.UnixMilli(end).Sub(time.UnixMilli(start))
+	if err := l.validateTotalLength(span); err != nil {
+		return err
 	}
 	if l.MaxLength > 0 && span > l.MaxLength {
 		return exceededQueryLimit("max_query_length", "max-query-length", l.MaxLength)

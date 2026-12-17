@@ -30,22 +30,23 @@ const (
 
 // API serves the JSON query endpoints with a patched Prometheus engine.
 type API struct {
-	engine              *promql.Engine
-	backends            []backend
-	tenants             map[string]struct{}
-	splitInterval       time.Duration
-	discovery           DiscoveryOptions
-	limits              QueryLimits
-	sourceSeriesLimits  map[string]int
-	retentionPeriods    map[string]time.Duration
-	admission           *queryAdmission
-	coalescer           *queryCoalescer
-	parser              parser.Parser
-	resultsCache        *resultsCache
-	engineMode          string
-	buildInfo           BuildInfo
-	cardinalityOptions  CardinalityOptions
-	frontendOnlyControl bool
+	engine                *promql.Engine
+	backends              []backend
+	tenants               map[string]struct{}
+	splitInterval         time.Duration
+	discovery             DiscoveryOptions
+	limits                QueryLimits
+	sourceSeriesLimits    map[string]int
+	retentionPeriods      map[string]time.Duration
+	experimentalFunctions map[string][]string
+	admission             *queryAdmission
+	coalescer             *queryCoalescer
+	parser                parser.Parser
+	resultsCache          *resultsCache
+	engineMode            string
+	buildInfo             BuildInfo
+	cardinalityOptions    CardinalityOptions
+	frontendOnlyControl   bool
 }
 
 // FrontendOptions controls optional scheduling and reuse across Prometheus
@@ -65,6 +66,8 @@ type FrontendOptions struct {
 	SourceMaxFetchedSeries map[string]int `mapstructure:"max_fetched_series_per_query_by_tenant"`
 	// RetentionPeriods sets the compactor retention period for each tenant.
 	RetentionPeriods map[string]time.Duration `mapstructure:"compactor_blocks_retention_period_by_tenant"`
+	// ExperimentalFunctions is a comma-separated allowlist per tenant. The value "all" enables every experimental function.
+	ExperimentalFunctions map[string]string `mapstructure:"enabled_promql_experimental_functions_by_tenant"`
 }
 
 func (o FrontendOptions) Validate() error {
@@ -93,6 +96,11 @@ func (o FrontendOptions) Validate() error {
 			return fmt.Errorf("invalid tenant or negative duration in prometheus.compactor_blocks_retention_period_by_tenant for %q", tenant)
 		}
 	}
+	for tenant := range o.ExperimentalFunctions {
+		if !validTenantID(tenant) {
+			return fmt.Errorf("invalid tenant in prometheus.enabled_promql_experimental_functions_by_tenant: %q", tenant)
+		}
+	}
 	return o.Cardinality.Validate()
 }
 
@@ -118,6 +126,10 @@ func newWithBackends(tenants []string, splitInterval time.Duration, discovery Di
 	for _, tenant := range tenants {
 		allowed[tenant] = struct{}{}
 	}
+	experimentalFunctions := make(map[string][]string, len(frontend.ExperimentalFunctions))
+	for tenant, list := range frontend.ExperimentalFunctions {
+		experimentalFunctions[tenant] = strings.Split(list, ",")
+	}
 	p := newCachingParser(queryParser, frontend.ParseCache)
 	parallelism := 0
 	if frontend.Engine == "parallel" {
@@ -136,9 +148,10 @@ func newWithBackends(tenants []string, splitInterval time.Duration, discovery Di
 	})
 	return &API{
 		engine: engine, backends: backends, tenants: allowed, splitInterval: splitInterval, discovery: discovery, limits: limits,
-		sourceSeriesLimits: maps.Clone(frontend.SourceMaxFetchedSeries),
-		retentionPeriods:   maps.Clone(frontend.RetentionPeriods),
-		admission:          newQueryAdmission(frontend.Admission), coalescer: newQueryCoalescer(frontend.Coalesce), parser: p,
+		sourceSeriesLimits:    maps.Clone(frontend.SourceMaxFetchedSeries),
+		retentionPeriods:      maps.Clone(frontend.RetentionPeriods),
+		experimentalFunctions: experimentalFunctions,
+		admission:             newQueryAdmission(frontend.Admission), coalescer: newQueryCoalescer(frontend.Coalesce), parser: p,
 		resultsCache: newResultsCache(frontend.ResultsCache), engineMode: frontend.Engine,
 		buildInfo: frontend.BuildInfo.defaults(), cardinalityOptions: frontend.Cardinality.defaults(),
 		frontendOnlyControl: frontend.FrontendOnlyControl,
@@ -216,9 +229,9 @@ func (a *API) queryInstant(w http.ResponseWriter, r *http.Request, q queryable, 
 		return
 	}
 	defer cancel()
-	expression, err := a.queryExpression(r.Form.Get("query"), frontend)
+	expression, err := a.queryExpression(r.Form.Get("query"), q, frontend, 0)
 	if err != nil {
-		writeInvalidParam(w, "query", err)
+		writeError(w, http.StatusBadRequest, "bad_data", err)
 		return
 	}
 	if !cutoff.IsZero() && ts.Before(cutoff) {
@@ -232,7 +245,7 @@ func (a *API) queryInstant(w http.ResponseWriter, r *http.Request, q queryable, 
 		return
 	}
 	defer query.Close()
-	if err := a.limits.validateQuery(query.Statement().(*parser.EvalStmt), !frontend && r.Form.Get("lookback_delta") != ""); err != nil {
+	if err := a.limits.validateQuery(query.Statement().(*parser.EvalStmt), frontend, r.Form.Get("lookback_delta") != ""); err != nil {
 		a.writeEvaluationError(w, err)
 		return
 	}

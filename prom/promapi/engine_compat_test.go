@@ -153,8 +153,8 @@ func engineRouteAPIWithOptions(t *testing.T, data []engineFixtureSeries, split t
 
 func TestEngineRouteCompatibility(t *testing.T) {
 	// Capture oracle: Mimir 3.0.1 direct querier and 24-hour query
-	// frontend, with the input in engineCompatData. CarbonAPI retains
-	// the existing experimental gates and the direct route preserves stored zero bits.
+	// frontend, with the input in engineCompatData. The direct route
+	// preserves stored zero bits and evaluates supported experimental functions.
 	type response struct {
 		Status int
 		Body   string
