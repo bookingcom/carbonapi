@@ -74,9 +74,10 @@ const (
 )
 
 type readiness struct {
-	backend  atomic.Uint32
-	probes   []atomic.Uint32
-	stopping atomic.Bool
+	historyReady func() error
+	backend      atomic.Uint32
+	probes       []atomic.Uint32
+	stopping     atomic.Bool
 }
 
 func (r *readiness) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
@@ -94,6 +95,12 @@ func (r *readiness) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	case readinessTimedOut:
 		http.Error(w, "backend check timed out", http.StatusServiceUnavailable)
 		return
+	}
+	if r.historyReady != nil {
+		if err := r.historyReady(); err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
 	}
 	for i := range r.probes {
 		switch readinessStatus(r.probes[i].Load()) {
@@ -118,7 +125,8 @@ func (r *readiness) start(ctx context.Context, backendReady func(context.Context
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	if backendReady == nil {
-		// The in-process Start call has opened the history and inventory.
+		// The in-process Start call completed. The history check separately
+		// verifies that each tenant has published its first generation.
 		r.backend.Store(uint32(readinessOK))
 	} else {
 		workers.Go(func() {
