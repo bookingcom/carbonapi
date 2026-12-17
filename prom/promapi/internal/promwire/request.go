@@ -17,6 +17,7 @@ type SelectRequest struct {
 	FederatedDiscovery bool
 	KeepSourceSeries   bool
 	SampleRemoteRead   bool
+	MimirQueryEngine   bool // HTTP engine profile for source sample accounting.
 	AcceptXOR          bool
 	AcceptSourceChunks bool
 	MaxChunkBytes      int64 // HTTP header, applied to the original source chunks.

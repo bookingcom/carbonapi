@@ -3,11 +3,9 @@ package promapi
 import (
 	"context"
 	"errors"
-	"fmt"
 	"math"
 	"net/http"
 	"slices"
-	"time"
 
 	"github.com/bookingcom/carbonapi/prom/promapi/internal/promwire"
 	"github.com/prometheus/common/model"
@@ -29,6 +27,8 @@ type queryable struct {
 	splitBudget        *rangeSplitBudget
 	limits             QueryLimits
 	instant            bool
+	mimirQueryEngine   bool
+	lookbackCutoff     int64
 	remoteRead         bool
 	readXOR            bool
 	readBatch          bool
@@ -86,29 +86,29 @@ func (q *querier) selectParsedDemand(ctx context.Context, hints *storage.SelectH
 func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, matchers []*labels.Matcher, alignedStart *int64, demand *selectDemand, proof *selectInputCounts) storage.SeriesSet {
 	req := promwire.SelectRequest{Tenant: q.tenant, Start: q.mint, End: q.maxt,
 		KeepSourceSeries: q.remoteRead, SampleRemoteRead: q.remoteRead && !q.readXOR,
-		AcceptXOR: q.readXOR && len(q.backends) == 1}
+		MimirQueryEngine: q.mimirQueryEngine, AcceptXOR: q.readXOR && len(q.backends) == 1}
 	// PromQL supplies the inclusive selector window, already widened for
 	// lookback or range and shifted by offsets. The part start is an
 	// evaluation boundary, never a lower limit on samples.
 	if hints != nil {
 		req.Start, req.End = hints.Start, hints.End
 	}
+	if q.lookbackCutoff != 0 {
+		req.Start = max(req.Start, q.lookbackCutoff)
+	}
 	if req.Start > req.End {
 		return storage.EmptySeriesSet()
 	}
-	if limit := q.limits.MaxPartialLength; limit > 0 {
-		if span := time.UnixMilli(req.End).Sub(time.UnixMilli(req.Start)); span > limit {
-			return storage.ErrSeriesSet(&queryLimitError{http.StatusUnprocessableEntity, fmt.Sprintf(
-				"the query time range exceeds the limit (query length: %s, limit: %s) (err-mimir-max-query-length). To adjust the related per-tenant limit, configure -querier.max-partial-query-length, or contact your service administrator.",
-				span, limit)})
-		}
+	status := http.StatusUnprocessableEntity
+	if q.remoteRead {
+		status = http.StatusBadRequest
+	}
+	if err := q.limits.validatePartialRange(req.Start, req.End, status); err != nil {
+		return storage.ErrSeriesSet(err)
 	}
 	req.Matchers = wireMatchers(matchers)
-	var chunkBytesLeft int64
-	if !q.remoteRead {
-		req.MaxChunkBytes = q.limits.MaxFetchedChunkBytes
-		chunkBytesLeft = req.MaxChunkBytes
-	}
+	req.MaxChunkBytes = q.limits.MaxFetchedChunkBytes
+	chunkBytesLeft := req.MaxChunkBytes
 	positions := make(map[string]int)
 	var all []*series
 	var count int
@@ -223,8 +223,14 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 		var err error
 		offered, enhanced := demand.request(req)
 		switch {
+		case req.AcceptXOR:
+			var source storage.SeriesSet
+			source, err = q.selectStreamSeries(ctx, b, req, &chunkBytesLeft, func(in promwire.Series) error { return visit(in, false) })
+			if source != nil {
+				return source
+			}
 		case req.MaxChunkBytes > 0:
-			req.KeepSourceSeries = alignedStart != nil
+			req.KeepSourceSeries = req.KeepSourceSeries || alignedStart != nil
 			err = b.selectWithChunkBytes(ctx, req, &chunkBytesLeft, func(row promwire.Series) error {
 				return visit(row, req.KeepSourceSeries)
 			})
@@ -234,12 +240,6 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 				// Enhanced reads have private state. Retry from the original
 				// bounds and matcher order before exposing any rows or error.
 				return q.selectSeries(ctx, hints, matchers, alignedStart, nil, proof)
-			}
-		case req.AcceptXOR:
-			var source storage.SeriesSet
-			source, err = q.selectStreamSeries(ctx, b, req, func(in promwire.Series) error { return visit(in, false) })
-			if source != nil {
-				return source
 			}
 		case alignedStart == nil:
 			err = b.selectSeries(ctx, req, func(in promwire.Series) error { return visit(in, false) })
@@ -254,16 +254,16 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 			var gateway storeGatewayLimitError
 			var limit *queryLimitError
 			var chunkBytes fetchedChunkBytesLimitError
+			var chunks fetchedChunksLimitError
 			switch {
 			case errors.As(err, &gateway):
-				if fetched, ok := gateway.cause.(fetchedSeriesLimitError); q.remoteRead && ok {
-					return storage.ErrSeriesSet(fetched)
-				}
 				return storage.ErrSeriesSet(gateway)
 			case errors.As(err, &limit):
 				return storage.ErrSeriesSet(limit)
 			case errors.As(err, &chunkBytes):
 				return storage.ErrSeriesSet(chunkBytes)
+			case errors.As(err, &chunks):
+				return storage.ErrSeriesSet(chunks)
 			case errors.As(err, &fetched):
 				return storage.ErrSeriesSet(fetched)
 			case errors.As(err, &status) && status.code == http.StatusGatewayTimeout &&

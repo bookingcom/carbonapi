@@ -66,7 +66,7 @@ func (a *API) evaluateRange(w http.ResponseWriter, r *http.Request, q queryable,
 	defer query.Close()
 	stmt := query.Statement().(*parser.EvalStmt)
 
-	if err := a.limits.validateQuery(stmt, frontend, r.Form.Get("lookback_delta") != ""); err != nil {
+	if err := a.validateQuery(stmt, frontend, r.Form.Get("lookback_delta") != ""); err != nil {
 		a.writeEvaluationError(w, err)
 		return
 	}
@@ -76,7 +76,7 @@ func (a *API) evaluateRange(w http.ResponseWriter, r *http.Request, q queryable,
 	}
 	defer release()
 	format := negotiateQueryFormat(strings.Join(r.Header.Values("Accept"), ","))
-	cache := len(q.sources) == 0 && a.resultsCache != nil && a.limits.MaxEstimatedMemoryConsumptionPerQuery == 0 && a.limits.MaxFetchedChunkBytes == 0 &&
+	cache := len(q.sources) == 0 && q.lookbackCutoff == 0 && a.resultsCache != nil && a.limits.MaxEstimatedMemoryConsumptionPerQuery == 0 && a.limits.MaxFetchedChunkBytes == 0 &&
 		format != queryUnsupported && limit == 0 && (frontend || r.Form.Get("timeout") == "") &&
 		!queryCacheDisabled(r) && cacheableRangeExpression(stmt.Expr)
 	result := a.splitRange(ctx, q, opts, expression, stmt, frontend, cache)

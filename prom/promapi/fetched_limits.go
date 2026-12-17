@@ -10,10 +10,11 @@ import (
 )
 
 const (
-	storeSeriesLimit     = "max_fetched_series_per_query"
-	storeChunksLimit     = "max_fetched_chunks_per_query"
-	storeChunkBytesLimit = "max_fetched_chunk_bytes_per_query"
-	storeSamplesLimit    = "max_samples_per_query"
+	selectLimitSourceHeader = "X-Prom-Select-Limit-Source"
+	storeSeriesLimit        = "max_fetched_series_per_query"
+	storeChunksLimit        = "max_fetched_chunks_per_query"
+	storeChunkBytesLimit    = "max_fetched_chunk_bytes_per_query"
+	storeSamplesLimit       = "max_samples_per_query"
 )
 
 // selectLimitResponse is an optional error body from the sealed in-process
@@ -57,9 +58,16 @@ func storeFetchLimit(reason string, limit, requestedChunkBytes int64, headers ht
 	switch reason {
 	case storeSeriesLimit:
 		if int64(int(limit)) == limit {
+			cause := fetchedSeriesLimitError(limit)
+			if headers.Get(selectLimitSourceHeader) == "head" {
+				return cause
+			}
 			return fetchedSeriesError(int(limit))
 		}
 	case storeChunksLimit:
+		if headers.Get(selectLimitSourceHeader) == "head" {
+			return fetchedChunksLimitError(limit)
+		}
 		// Sealed v1 Select charges source chunks during series expansion.
 		// A gateway that streams chunks can report the failed series index.
 		index := int64(-1)
@@ -71,7 +79,7 @@ func storeFetchLimit(reason string, limit, requestedChunkBytes int64, headers ht
 		return storeGatewayLimitError{fetchedChunksLimitError(limit), index}
 	case storeChunkBytesLimit:
 		if limit == requestedChunkBytes {
-			return fetchedChunkBytesLimitError(limit)
+			return fetchedChunkBytesLimitError{limit: limit, bothSources: headers.Get(selectLimitSourceHeader) == "head,store"}
 		}
 	case storeSamplesLimit:
 		return &queryLimitError{http.StatusUnprocessableEntity, promql.ErrTooManySamples("query execution").Error()}
@@ -115,10 +123,17 @@ func (e fetchedChunksLimitError) Error() string {
 		" Otherwise, to adjust the related per-tenant limit, configure -querier.max-fetched-chunks-per-query, or contact your service administrator.", int64(e))
 }
 
-type fetchedChunkBytesLimitError int64
+type fetchedChunkBytesLimitError struct {
+	limit       int64
+	bothSources bool
+}
 
 func (e fetchedChunkBytesLimitError) Error() string {
-	return fmt.Sprintf("the query exceeded the aggregated chunks size limit (limit: %d bytes) (err-mimir-max-chunks-bytes-per-query)."+
+	message := fmt.Sprintf("the query exceeded the aggregated chunks size limit (limit: %d bytes) (err-mimir-max-chunks-bytes-per-query)."+
 		" Consider reducing the time range and/or number of series selected by the query. One way to reduce the number of selected series is to add more label matchers to the query."+
-		" Otherwise, to adjust the related per-tenant limit, configure -querier.max-fetched-chunk-bytes-per-query, or contact your service administrator.", int64(e))
+		" Otherwise, to adjust the related per-tenant limit, configure -querier.max-fetched-chunk-bytes-per-query, or contact your service administrator.", e.limit)
+	if e.bothSources {
+		return "2 errors: " + message + "; " + message
+	}
+	return message
 }

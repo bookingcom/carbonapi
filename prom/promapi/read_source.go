@@ -21,7 +21,7 @@ type selectSourceChunksBody interface {
 	SelectSourceChunks() []prom.SelectChunkSeries
 }
 
-func (q *querier) selectStreamSeries(ctx context.Context, b backend, req promwire.SelectRequest, visit func(promwire.Series) error) (storage.SeriesSet, error) {
+func (q *querier) selectStreamSeries(ctx context.Context, b backend, req promwire.SelectRequest, remainingBytes *int64, visit func(promwire.Series) error) (storage.SeriesSet, error) {
 	decode := selectDecoder(req, visit)
 	offer := req
 	offer.AcceptSourceChunks = true
@@ -30,6 +30,7 @@ func (q *querier) selectStreamSeries(ctx context.Context, b backend, req promwir
 	offer.KeepSourceSeries = false
 	var accepted, readingOrdinary bool
 	var source storage.SeriesSet
+	left := *remainingBytes
 	err := b.readSelectWithCapabilities(ctx, selectPath, offer, func(body io.Reader) error {
 		if !accepted {
 			readingOrdinary = true
@@ -46,12 +47,24 @@ func (q *querier) selectStreamSeries(ctx context.Context, b backend, req promwir
 		return err
 	}, selectRangeCapabilities, 0, func(header http.Header) error {
 		accepted = header.Get(prom.SelectChunksHeader) == prom.SelectSourceChunksMode
-		return nil
+		return chargeSelectChunkBytes(header, req.MaxChunkBytes, &left)
 	})
+	if err == nil {
+		*remainingBytes = left
+	}
 	if err != nil && !readingOrdinary && ctx.Err() == nil {
 		var sampleLimit promql.ErrTooManySamples
 		var seriesLimit fetchedSeriesLimitError
-		if !errors.As(err, &sampleLimit) && !errors.As(err, &seriesLimit) {
+		var chunksLimit fetchedChunksLimitError
+		var bytesLimit fetchedChunkBytesLimitError
+		var gatewayLimit storeGatewayLimitError
+		switch {
+		case errors.As(err, &sampleLimit), errors.As(err, &seriesLimit), errors.As(err, &chunksLimit),
+			errors.As(err, &bytesLimit), errors.As(err, &gatewayLimit):
+			// A recognized limit rejection applies to the ordinary request too.
+		case req.MaxChunkBytes > 0:
+			err = b.selectWithChunkBytes(ctx, req, remainingBytes, visit)
+		default:
 			// No rows reached the visitor. Retry the original request when an
 			// old peer rejects the offer or a source response cannot be read.
 			err = b.selectSeries(ctx, req, visit)

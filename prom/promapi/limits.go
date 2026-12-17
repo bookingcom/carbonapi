@@ -65,10 +65,16 @@ type queryLimitError struct {
 
 func (e *queryLimitError) Error() string { return e.message }
 
-func (l QueryLimits) validateQuery(stmt *parser.EvalStmt, frontend, explicitLookback bool) error {
+func (a *API) validateQuery(stmt *parser.EvalStmt, frontend, explicitLookback bool) error {
+	l := a.limits
+	// An instant subquery has a single evaluation timestamp. Its expanded
+	// selector bounds are checked by max_partial_query_length at storage.
+	instantSubquery := a.engineMode == "strict" && stmt.Interval == 0 &&
+		(l.MaxLength > 0 || !frontend && l.MaxTotalLength > 0) && hasSubquery(stmt.Expr)
+
 	if !frontend && l.MaxTotalLength > 0 {
 		span := stmt.End.Sub(stmt.Start)
-		if stmt.Interval == 0 {
+		if stmt.Interval == 0 && !instantSubquery {
 			mint, maxt := promql.FindMinMaxTime(stmt)
 			span = time.UnixMilli(maxt).Sub(time.UnixMilli(mint))
 		}
@@ -76,7 +82,7 @@ func (l QueryLimits) validateQuery(stmt *parser.EvalStmt, frontend, explicitLook
 			return err
 		}
 	}
-	if l.MaxLength == 0 {
+	if l.MaxLength == 0 || instantSubquery {
 		return nil
 	}
 	lengthStmt := *stmt
@@ -90,6 +96,17 @@ func (l QueryLimits) validateQuery(stmt *parser.EvalStmt, frontend, explicitLook
 	return nil
 }
 
+func hasSubquery(expr parser.Expr) bool {
+	found := false
+	parser.Inspect(expr, func(node parser.Node, _ []parser.Node) error {
+		if _, ok := node.(*parser.SubqueryExpr); ok {
+			found = true
+		}
+		return nil
+	})
+	return found
+}
+
 func (l QueryLimits) validateTotalLength(span time.Duration) error {
 	if l.MaxTotalLength > 0 && span > l.MaxTotalLength {
 		return &queryLimitError{http.StatusBadRequest, fmt.Sprintf(
@@ -101,11 +118,19 @@ func (l QueryLimits) validateTotalLength(span time.Duration) error {
 
 func (l QueryLimits) validateReadRange(start, end int64) error {
 	span := time.UnixMilli(end).Sub(time.UnixMilli(start))
-	if err := l.validateTotalLength(span); err != nil {
-		return err
-	}
 	if l.MaxLength > 0 && span > l.MaxLength {
 		return exceededQueryLimit("max_query_length", "max-query-length", l.MaxLength)
+	}
+	return nil
+}
+
+func (l QueryLimits) validatePartialRange(start, end int64, status int) error {
+	if limit := l.MaxPartialLength; limit > 0 {
+		if span := time.UnixMilli(end).Sub(time.UnixMilli(start)); span > limit {
+			return &queryLimitError{status, fmt.Sprintf(
+				"the query time range exceeds the limit (query length: %s, limit: %s) (err-mimir-max-query-length). To adjust the related per-tenant limit, configure -querier.max-partial-query-length, or contact your service administrator.",
+				span, limit)}
+		}
 	}
 	return nil
 }
@@ -223,6 +248,7 @@ func (a *API) writeEvaluationError(w http.ResponseWriter, err error) {
 	var timeout promql.ErrQueryTimeout
 	var gateway storeGatewayLimitError
 	var chunkBytes fetchedChunkBytesLimitError
+	var chunks fetchedChunksLimitError
 	var memory promql.ErrEstimatedMemoryLimit
 	var fetched fetchedSeriesLimitError
 	var storeStatus *selectHTTPError
@@ -244,6 +270,8 @@ func (a *API) writeEvaluationError(w http.ResponseWriter, err error) {
 		writeQueryError(w, withSource(gateway))
 	case errors.As(err, &chunkBytes):
 		writeQueryError(w, withSource(chunkBytes))
+	case errors.As(err, &chunks):
+		writeQueryError(w, withSource(chunks))
 	case errors.As(err, &fetched):
 		writeQueryError(w, withSource(fetched))
 	case errors.As(err, &limit):
