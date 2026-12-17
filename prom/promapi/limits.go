@@ -198,18 +198,17 @@ func parseFrontendDiscoveryLimit(s string) (int, error) {
 }
 
 func (a *API) queryOptions(w http.ResponseWriter, r *http.Request, frontend bool) (context.Context, context.CancelFunc, promql.QueryOpts) {
-	timeout := a.limits.Timeout
-	var clientDeadline bool
-	var lookback time.Duration
+	var timeoutParam string
+	var timeout, lookback time.Duration
 	if !frontend {
-		if value := r.Form.Get("timeout"); value != "" {
-			requested, err := parseDuration(value)
+		timeoutParam = r.Form.Get("timeout")
+		if timeoutParam != "" {
+			var err error
+			timeout, err = parseDuration(timeoutParam)
 			if err != nil {
 				writeInvalidParam(w, "timeout", err)
 				return nil, nil, nil
 			}
-			clientDeadline = requested < timeout
-			timeout = min(timeout, requested)
 		}
 		if value := r.Form.Get("lookback_delta"); value != "" {
 			var err error
@@ -220,20 +219,21 @@ func (a *API) queryOptions(w http.ResponseWriter, r *http.Request, frontend bool
 			}
 		}
 	}
-	if err := r.Context().Err(); err != nil {
+	ctx := r.Context()
+	if err := ctx.Err(); err != nil {
 		writeQueryError(w, err)
 		return nil, nil, nil
 	}
-	if timeout <= 0 {
-		writeInvalidParam(w, "query", context.DeadlineExceeded)
-		return nil, nil, nil
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), timeout)
-	// A direct caller's deadline can expire before query evaluation starts.
-	if clientDeadline && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		cancel()
-		writeInvalidParam(w, "query", context.DeadlineExceeded)
-		return nil, nil, nil
+	// The engine starts the configured timeout when it executes the admitted
+	// query (or each range extent). Only caller deadlines apply in the queue.
+	cancel := func() {}
+	if timeoutParam != "" {
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			cancel()
+			writeInvalidParam(w, "query", context.DeadlineExceeded)
+			return nil, nil, nil
+		}
 	}
 	var opts promql.QueryOpts = promql.NewPrometheusQueryOpts(false, lookback)
 	if a.limits.MaxEstimatedMemoryConsumptionPerQuery > 0 {
