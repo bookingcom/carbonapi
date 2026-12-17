@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -170,6 +171,270 @@ func TestSourceReadGapAndSampleBudget(t *testing.T) {
 				if len(got.Results[0].Timeseries) != 1 || len(got.Results[0].Timeseries[0].Samples) != 2 {
 					t.Fatalf("selected gap chunk lost samples: %v", got)
 				}
+			}
+		})
+	}
+}
+
+func TestShardedSourceReadChunks(t *testing.T) {
+	first := sourceFloatChunk(t, 1000, 117)
+	z := sourceFloatChunk(t, 1000, 3)
+	a := sourceChunkRow("a", first, sourceFloatChunk(t, 1234, 63))
+	b := sourceChunkRow("a", sourceFloatChunk(t, 1340, 50), sourceFloatChunk(t, 1440, 60))
+	// Chunks from both shards overlap on the wide read. The narrow read
+	// selects a whole chunk even though there are no samples in its window.
+	mux := routedReadTestAPI(t, QueryLimits{MaxSamples: 293, MaxFetchedSeries: 2},
+		shardedSourceHandler(t, sourceSelectBody(t, a), sourceSelectBody(t, sourceChunkRow("a", first))),
+		shardedSourceHandler(t, sourceSelectBody(t, b, sourceChunkRow("z", z)), sourceSelectBody(t, sourceChunkRow("z", z))),
+	)
+	req := encodeReadFixture(t, &prompb.ReadRequest{
+		Queries:               []*prompb.Query{fixtureQuery(1, 1, ".*"), fixtureQuery(1001, 1001, ".*"), fixtureQuery(1000, 1558, ".*")},
+		AcceptedResponseTypes: []prompb.ReadRequest_ResponseType{prompb.ReadRequest_STREAMED_XOR_CHUNKS},
+	})
+	// Include an empty query to pin the query index in the emitted frames.
+	w := invokeRead(mux, "/api/v1/read", req, "identity")
+	if w.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", w.Code, w.Body)
+	}
+	aGap, zRow := sourceChunkRow("a", first), sourceChunkRow("z", z)
+	aWide := sourceChunkRow("a", sourceFloatChunk(t, 1000, 120), sourceFloatChunk(t, 1240, 120), sourceFloatChunk(t, 1480, 40))
+	want := []prompb.ChunkedReadResponse{
+		{QueryIndex: 1, ChunkedSeries: []*prompb.ChunkedSeries{&aGap}},
+		{QueryIndex: 1, ChunkedSeries: []*prompb.ChunkedSeries{&zRow}},
+		{QueryIndex: 2, ChunkedSeries: []*prompb.ChunkedSeries{&aWide}},
+		{QueryIndex: 2, ChunkedSeries: []*prompb.ChunkedSeries{&zRow}},
+	}
+	if got := parseSourceReadFrames(t, w.Body.Bytes()); !reflect.DeepEqual(got, want) {
+		t.Fatalf("streamed frames differ: got %v, want %v", got, want)
+	}
+	decodeRemoteResponse(t, w.Header(), w.Body.Bytes(), 3)
+}
+
+func sourceChunkRow(name string, chunks ...prompb.Chunk) prompb.ChunkedSeries {
+	return prompb.ChunkedSeries{Labels: []prompb.Label{{Name: "__name__", Value: name}}, Chunks: chunks}
+}
+
+func shardedSourceHandler(t *testing.T, wide, gap []byte) http.HandlerFunc {
+	t.Helper()
+	empty := sourceSelectBody(t)
+	wireQuery := func(start, end int64) []byte {
+		return promwire.EncodeSelectRequest(promwire.SelectRequest{
+			Tenant: "demo", Start: start, End: end,
+			Matchers: []promwire.Matcher{{Name: "__name__", Value: ".*", Type: "=~"}},
+		})
+	}
+	wideQuery, gapQuery, edgeQuery := wireQuery(1000, 1558), wireQuery(1001, 1001), wireQuery(1001, 1002)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get(prom.SelectChunksHeader); got != prom.SelectSourceChunksMode {
+			t.Errorf("source offer = %q", got)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Type", promwire.ContentType)
+		w.Header().Set(prom.SelectChunksHeader, prom.SelectSourceChunksMode)
+		switch {
+		case bytes.Equal(body, wideQuery):
+			w.Write(wide)
+		case bytes.Equal(body, gapQuery), bytes.Equal(body, edgeQuery):
+			w.Write(gap)
+		default:
+			w.Write(empty)
+		}
+	}
+}
+
+func TestShardedSourceReadLimits(t *testing.T) {
+	handler := func(name string, acceptSource bool) http.HandlerFunc {
+		source := sourceSelectBody(t, sourceChunkRow(name, sourceFloatChunk(t, 1000, 3)))
+		// In the limit-rejection query only timestamp 1002 is in range.
+		label := protowire.AppendString([]byte{0x0a}, "__name__")
+		label = protowire.AppendString(append(label, 0x12), name)
+		row := protowire.AppendBytes([]byte{0x0a}, label)
+		row = protowire.AppendBytes(append(row, 0x1a), protowire.AppendVarint(nil, protowire.EncodeZigZag(1002)))
+		row = protowire.AppendBytes(append(row, 0x22), binary.LittleEndian.AppendUint64(nil, math.Float64bits(1002)))
+		bounded := protowire.AppendBytes([]byte{0x08, 3, 0x12}, row)
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", promwire.ContentType)
+			if acceptSource && r.Header.Get(prom.SelectChunksHeader) == prom.SelectSourceChunksMode {
+				w.Header().Set(prom.SelectChunksHeader, prom.SelectSourceChunksMode)
+				w.Write(source)
+				return
+			}
+			w.Write(bounded)
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		limits QueryLimits
+		status int
+	}{
+		{"charge two in-window samples", QueryLimits{MaxSamples: 2, MaxFetchedSeries: 2}, 200},
+		{"exceed sample budget across shards", QueryLimits{MaxSamples: 1}, 422},
+		{"exceed series budget across shards", QueryLimits{MaxFetchedSeries: 1}, 400},
+		{"both budgets exceeded", QueryLimits{MaxSamples: 1, MaxFetchedSeries: 1}, 422},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := routedReadTestAPI(t, tc.limits, handler("a", true), handler("z", true))
+			queries := []*prompb.Query{fixtureQuery(1001, 1002, ".*")}
+			if tc.status == http.StatusOK {
+				queries = append([]*prompb.Query{fixtureQuery(1001, 1001, ".*")}, queries...)
+			}
+			req := encodeReadFixture(t, &prompb.ReadRequest{
+				Queries:               queries,
+				AcceptedResponseTypes: []prompb.ReadRequest_ResponseType{prompb.ReadRequest_STREAMED_XOR_CHUNKS},
+			})
+			got := invokeRead(mux, "/api/v1/read", req, "identity")
+			if got.Code != tc.status {
+				t.Fatalf("status %d, want %d", got.Code, tc.status)
+			}
+			if tc.status != http.StatusOK {
+				bounded := routedReadTestAPI(t, tc.limits, handler("a", false), handler("z", false))
+				want := invokeRead(bounded, "/api/v1/read", req, "identity")
+				if got.Code != want.Code || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) {
+					t.Fatalf("got %d %q, want %d %q", got.Code, got.Body, want.Code, want.Body)
+				}
+				return
+			}
+			response := decodeRemoteResponse(t, got.Header(), got.Body.Bytes(), 2)
+			for i, result := range response.Results {
+				if len(result.Timeseries) != 2 || len(result.Timeseries[0].Samples) != 3 ||
+					len(result.Timeseries[1].Samples) != 3 {
+					t.Fatalf("query %d: unexpected whole chunks %v", i, result)
+				}
+			}
+		})
+	}
+}
+
+func TestShardedSourceReadChunkByteBudget(t *testing.T) {
+	body := sourceSelectBody(t, sourceChunkRow("a", sourceFloatChunk(t, 1000, 3)))
+	req := encodeReadFixture(t, &prompb.ReadRequest{
+		Queries:               []*prompb.Query{fixtureQuery(1001, 1001, ".*")},
+		AcceptedResponseTypes: []prompb.ReadRequest_ResponseType{prompb.ReadRequest_STREAMED_XOR_CHUNKS},
+	})
+	for _, tc := range []struct {
+		name      string
+		cap       int64
+		declines  bool
+		wantCode  int
+		wantCalls int32
+	}{
+		{"below", 33, false, 400, 0},
+		{"at", 34, false, 200, 0},
+		{"above", 35, false, 200, 0},
+		{"decline at cap", 34, true, 200, 2},
+		{"decline below cap", 33, true, 400, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var offers, ordinary atomic.Int32
+			peer := func(declines bool) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					if got := r.Header.Get(selectChunkBytesHeader); got != strconv.FormatInt(tc.cap, 10) {
+						t.Errorf("chunk byte limit header = %q, want %d", got, tc.cap)
+					}
+					w.Header().Set("Content-Type", promwire.ContentType)
+					if r.Header.Get(prom.SelectChunksHeader) == prom.SelectSourceChunksMode {
+						offers.Add(1)
+						if !declines {
+							w.Header().Set(selectChunkBytesHeader, "17")
+							w.Header().Set(prom.SelectChunksHeader, prom.SelectSourceChunksMode)
+							w.Write(body)
+							return
+						}
+					} else {
+						ordinary.Add(1)
+					}
+					w.Header().Set(selectChunkBytesHeader, "17")
+					w.Write([]byte{0x08, 3})
+				}
+			}
+			mux := routedReadTestAPI(t, QueryLimits{MaxFetchedChunkBytes: tc.cap}, peer(false), peer(tc.declines))
+			got := invokeRead(mux, "/api/v1/read", req, "identity")
+			if got.Code != tc.wantCode || offers.Load() != 2 || ordinary.Load() != tc.wantCalls {
+				t.Fatalf("got status %d, body %q, %d source offers, %d ordinary calls", got.Code, got.Body, offers.Load(), ordinary.Load())
+			}
+			switch {
+			case tc.wantCode == 400:
+				want := (fetchedChunkBytesLimitError{limit: tc.cap}).Error() + "\n"
+				if got.Body.String() != want {
+					t.Fatalf("got %q, want %q", got.Body, want)
+				}
+			case tc.declines:
+				if got.Body.Len() != 0 {
+					t.Fatalf("fallback should have returned the bounded result: %x", got.Body.Bytes())
+				}
+			default:
+				result := decodeRemoteResponse(t, got.Header(), got.Body.Bytes(), 1)
+				if rows := result.Results[0].Timeseries; len(rows) != 1 || len(rows[0].Samples) != 3 {
+					t.Fatalf("expected one merged whole chunk: %v", result)
+				}
+			}
+		})
+	}
+}
+
+func TestShardedSourceReadBackendLimit(t *testing.T) {
+	row := sourceChunkRow("a", sourceFloatChunk(t, 1000, 3))
+	source := sourceSelectBody(t, row)
+	label := protowire.AppendString([]byte{0x0a}, "__name__")
+	label = protowire.AppendString(append(label, 0x12), "a")
+	boundedRow := protowire.AppendBytes([]byte{0x0a}, label)
+	var deltas, values []byte
+	for _, delta := range []int64{1000, 2, 2} {
+		deltas = protowire.AppendVarint(deltas, protowire.EncodeZigZag(delta))
+	}
+	for _, value := range []float64{1000, 1002, 1004} {
+		values = binary.LittleEndian.AppendUint64(values, math.Float64bits(value))
+	}
+	boundedRow = protowire.AppendBytes(append(boundedRow, 0x1a), deltas)
+	boundedRow = protowire.AppendBytes(append(boundedRow, 0x22), values)
+	bounded := protowire.AppendBytes([]byte{0x08, 3, 0x12}, boundedRow)
+	req := encodeReadFixture(t, &prompb.ReadRequest{
+		Queries:               []*prompb.Query{fixtureQuery(1000, 1004, ".*")},
+		AcceptedResponseTypes: []prompb.ReadRequest_ResponseType{prompb.ReadRequest_STREAMED_XOR_CHUNKS},
+	})
+	const samples = "query processing would load too many samples into memory in query execution\n"
+	for _, tc := range []struct {
+		name, diagnostic, source, wantBody string
+		limit, wantCode                    int
+		earlierOrdinary                    int32
+	}{
+		{"head chunk cap", "max_fetched_chunks_per_query (limit: 2)", "head", fetchedChunksLimitError(2).Error() + "\n", 4, 400, 0},
+		{"store chunk cap", "max_fetched_chunks_per_query (limit: 2)", "store", (storeGatewayLimitError{fetchedChunksLimitError(2), -1}).Error() + "\n", 4, 500, 0},
+		{"owner sample cap", "max_samples_per_query (limit: 2)", "store", samples, 4, 422, 0},
+		{"earlier frontend sample cap", "max_fetched_chunks_per_query (limit: 2)", "head", samples, 1, 422, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var earlierOrdinary, rejectedOrdinary atomic.Int32
+			first := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", promwire.ContentType)
+				if r.Header.Get(prom.SelectChunksHeader) == prom.SelectSourceChunksMode {
+					w.Header().Set(prom.SelectChunksHeader, prom.SelectSourceChunksMode)
+					w.Write(source)
+				} else {
+					earlierOrdinary.Add(1)
+					w.Write(bounded)
+				}
+			})
+			second := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get(prom.SelectChunksHeader) != prom.SelectSourceChunksMode {
+					rejectedOrdinary.Add(1)
+				}
+				w.Header().Set(selectLimitSourceHeader, tc.source)
+				http.Error(w, "per-tenant limit exceeded: "+tc.diagnostic, http.StatusBadRequest)
+			})
+			mux := routedReadTestAPI(t, QueryLimits{MaxSamples: tc.limit}, first, second)
+			got := invokeRead(mux, "/api/v1/read", req, "identity")
+			if got.Code != tc.wantCode || got.Body.String() != tc.wantBody {
+				t.Fatalf("got %d %q, want %d %q", got.Code, got.Body, tc.wantCode, tc.wantBody)
+			}
+			if earlierOrdinary.Load() != tc.earlierOrdinary || rejectedOrdinary.Load() != 0 {
+				t.Fatalf("unexpected ordinary requests: first=%d, rejected=%d", earlierOrdinary.Load(), rejectedOrdinary.Load())
 			}
 		})
 	}

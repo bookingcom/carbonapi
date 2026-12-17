@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 
 	"github.com/bookingcom/carbonapi/prom/promapi/internal/promwire"
 	"github.com/go-graphite/go-carbon/prom"
@@ -21,7 +22,7 @@ type selectSourceChunksBody interface {
 	SelectSourceChunks() []prom.SelectChunkSeries
 }
 
-func (q *querier) selectStreamSeries(ctx context.Context, b backend, req promwire.SelectRequest, remainingBytes *int64, visit func(promwire.Series) error) (storage.SeriesSet, error) {
+func (q *querier) selectStreamSeries(ctx context.Context, b backend, req promwire.SelectRequest, remainingBytes *int64, visit func(promwire.Series) error) (*sourceChunkSet, error) {
 	decode := selectDecoder(req, visit)
 	offer := req
 	offer.AcceptSourceChunks = true
@@ -29,7 +30,7 @@ func (q *querier) selectStreamSeries(ctx context.Context, b backend, req promwir
 	// Ask a declining source peer for the same rows the XOR path would use.
 	offer.KeepSourceSeries = false
 	var accepted, readingOrdinary bool
-	var source storage.SeriesSet
+	var source *sourceChunkSet
 	left := *remainingBytes
 	err := b.readSelectWithCapabilities(ctx, selectPath, offer, func(body io.Reader) error {
 		if !accepted {
@@ -43,34 +44,112 @@ func (q *querier) selectStreamSeries(ctx context.Context, b backend, req promwir
 		} else if rows, err = prom.ReadSelectChunks(body); err != nil {
 			return err
 		}
-		source, err = q.sourceReadSet(ctx, rows)
+		if limit := q.limits.MaxFetchedSeries; visit != nil && limit > 0 && len(rows) > limit {
+			return fetchedSeriesLimitError(limit)
+		}
+		source, err = sourceReadSet(ctx, rows)
+		if err == nil && visit != nil {
+			err = q.accountSourceRead(ctx, source)
+			if err != nil {
+				source = nil
+			}
+		}
 		return err
 	}, selectRangeCapabilities, 0, func(header http.Header) error {
 		accepted = header.Get(prom.SelectChunksHeader) == prom.SelectSourceChunksMode
+		if !accepted && visit == nil {
+			return errSelectCapabilityDeclined
+		}
 		return chargeSelectChunkBytes(header, req.MaxChunkBytes, &left)
 	})
 	if err == nil {
 		*remainingBytes = left
 	}
-	if err != nil && !readingOrdinary && ctx.Err() == nil {
-		var sampleLimit promql.ErrTooManySamples
-		var seriesLimit fetchedSeriesLimitError
-		var chunksLimit fetchedChunksLimitError
-		var bytesLimit fetchedChunkBytesLimitError
-		var gatewayLimit storeGatewayLimitError
-		switch {
-		case errors.As(err, &sampleLimit), errors.As(err, &seriesLimit), errors.As(err, &chunksLimit),
-			errors.As(err, &bytesLimit), errors.As(err, &gatewayLimit):
-			// A recognized limit rejection applies to the ordinary request too.
-		case req.MaxChunkBytes > 0:
+	if err != nil && visit != nil && !readingOrdinary && ctx.Err() == nil && !isSourceReadLimit(err) {
+		if req.MaxChunkBytes > 0 {
 			err = b.selectWithChunkBytes(ctx, req, remainingBytes, visit)
-		default:
+		} else {
 			// No rows reached the visitor. Retry the original request when an
 			// old peer rejects the offer or a source response cannot be read.
 			err = b.selectSeries(ctx, req, visit)
 		}
 	}
 	return source, err
+}
+
+func isSourceReadLimit(err error) bool {
+	var sampleLimit promql.ErrTooManySamples
+	var seriesLimit fetchedSeriesLimitError
+	var chunksLimit fetchedChunksLimitError
+	var bytesLimit fetchedChunkBytesLimitError
+	var gatewayLimit storeGatewayLimitError
+	var limit *queryLimitError
+	return errors.As(err, &sampleLimit) || errors.As(err, &seriesLimit) ||
+		errors.As(err, &chunksLimit) || errors.As(err, &bytesLimit) ||
+		errors.As(err, &gatewayLimit) || errors.As(err, &limit)
+}
+
+// Merge overlapping chunks from every shard before re-encoding a series.
+// If an older shard declines the offer, use the bounded Select for the entire
+// query so that it retains its previous sample counts and merge behavior.
+func (q *querier) selectShardedStream(ctx context.Context, req promwire.SelectRequest) (*sourceChunkSet, error) {
+	sets := make([]*sourceChunkSet, 0, len(q.backends))
+	remainingBytes := req.MaxChunkBytes
+	for _, b := range q.backends {
+		set, err := q.selectStreamSeries(ctx, b, req, &remainingBytes, nil)
+		if err != nil {
+			if ctx.Err() == nil && isSourceReadLimit(err) {
+				// Earlier rows may already exceed a frontend limit. In that case
+				// bounded Select reports the earlier failure before this shard.
+				if mergeSourceReadSets(sets, q.limits.MaxFetchedSeries) != nil && q.accountSourceRead(ctx, sets...) == nil {
+					return nil, err
+				}
+			}
+			return nil, ctx.Err()
+		}
+		if len(set.rows) != 0 {
+			sets = append(sets, set)
+		}
+	}
+
+	// Let the bounded path determine the existing limit error and its
+	// precedence if a source read trips either budget.
+	merged := mergeSourceReadSets(sets, q.limits.MaxFetchedSeries)
+	if merged == nil {
+		return nil, nil
+	}
+	if err := q.accountSourceRead(ctx, sets...); err != nil {
+		return nil, ctx.Err()
+	}
+	return merged, nil
+}
+
+func mergeSourceReadSets(sets []*sourceChunkSet, limit int) *sourceChunkSet {
+	if len(sets) == 1 {
+		if limit > 0 && len(sets[0].rows) > limit {
+			return nil
+		}
+		return sets[0]
+	}
+	merged := &sourceChunkSet{i: -1}
+	positions := make(map[string]int)
+	var key []byte
+	for _, set := range sets {
+		for _, row := range set.rows {
+			key = row.labels.Bytes(key)
+			if i, ok := positions[string(key)]; ok {
+				merged.rows[i].iterables = append(merged.rows[i].iterables, row.iterables...)
+				continue
+			}
+			if limit > 0 && len(merged.rows) >= limit {
+				return nil
+			}
+			positions[string(key)] = len(merged.rows)
+			merged.rows = append(merged.rows, row)
+		}
+	}
+	slices.SortFunc(merged.rows, func(a, b sourceChunkSeries) int { return labels.Compare(a.labels, b.labels) })
+	return merged
 }
 
 type sourceChunkSeries struct {
@@ -88,8 +167,9 @@ func (s *sourceChunkSeries) Iterator(reuse chunkenc.Iterator) chunkenc.Iterator 
 }
 
 type sourceChunkSet struct {
-	rows []sourceChunkSeries
-	i    int
+	rows       []sourceChunkSeries
+	i          int
+	maxSamples int
 }
 
 func (s *sourceChunkSet) Next() bool                      { s.i++; return s.i < len(s.rows) }
@@ -97,12 +177,8 @@ func (s *sourceChunkSet) At() storage.Series              { return &s.rows[s.i] 
 func (*sourceChunkSet) Err() error                        { return nil }
 func (*sourceChunkSet) Warnings() annotations.Annotations { return nil }
 
-func (q *querier) sourceReadSet(ctx context.Context, rows []prom.SelectChunkSeries) (storage.SeriesSet, error) {
-	if limit := q.limits.MaxFetchedSeries; limit > 0 && len(rows) > limit {
-		return nil, fetchedSeriesLimitError(limit)
-	}
+func sourceReadSet(ctx context.Context, rows []prom.SelectChunkSeries) (*sourceChunkSet, error) {
 	set := &sourceChunkSet{rows: make([]sourceChunkSeries, len(rows)), i: -1}
-	var upperBound int
 	for i, row := range rows {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -130,35 +206,46 @@ func (q *querier) sourceReadSet(ctx context.Context, rows []prom.SelectChunkSeri
 				return nil, err
 			}
 			series.iterables[j] = chunk
-			upperBound += chunk.NumSamples()
+			set.maxSamples += chunk.NumSamples()
 		}
 	}
+	return set, nil
+}
 
-	// The remote-read budget counts in-window samples. Whole chunk sizes provide a
-	// cheap upper bound for a single query with budget to spare. For a batch
-	// we need the exact remaining budget for the next query.
+func (q *querier) accountSourceRead(ctx context.Context, sets ...*sourceChunkSet) error {
+	// Charge in-window samples before merging across backends, just like
+	// ordinary Select. Whole chunk sizes can prove a single query fits
+	// without decoding it twice. A batch needs the exact remaining budget.
 	remaining := *q.readSamplesLeft
-	if !q.readBatch && upperBound <= remaining {
-		return set, nil
+	if !q.readBatch {
+		upperBound := 0
+		for _, set := range sets {
+			upperBound += set.maxSamples
+		}
+		if upperBound <= remaining {
+			return nil
+		}
 	}
-	for i := range set.rows {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		it := set.rows[i].Iterator(nil)
-		for typ := it.Seek(q.mint); typ != chunkenc.ValNone && it.AtT() <= q.maxt; typ = it.Next() {
-			if remaining == 0 {
-				return nil, promql.ErrTooManySamples("query execution")
+	for _, set := range sets {
+		for i := range set.rows {
+			if err := ctx.Err(); err != nil {
+				return err
 			}
-			remaining--
-			if remaining%1024 == 0 && ctx.Err() != nil {
-				return nil, ctx.Err()
+			it := set.rows[i].Iterator(nil)
+			for typ := it.Seek(q.mint); typ != chunkenc.ValNone && it.AtT() <= q.maxt; typ = it.Next() {
+				if remaining == 0 {
+					return promql.ErrTooManySamples("query execution")
+				}
+				remaining--
+				if remaining%1024 == 0 && ctx.Err() != nil {
+					return ctx.Err()
+				}
 			}
-		}
-		if err := it.Err(); err != nil {
-			return nil, err
+			if err := it.Err(); err != nil {
+				return err
+			}
 		}
 	}
 	*q.readSamplesLeft = remaining
-	return set, nil
+	return nil
 }

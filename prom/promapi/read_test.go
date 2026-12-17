@@ -143,15 +143,17 @@ func fixtureReadAPI(t *testing.T, data []prompb.TimeSeries, limits QueryLimits, 
 	}))
 }
 
-func routedReadTestAPI(t *testing.T, limits QueryLimits, h http.Handler) *http.ServeMux {
+func routedReadTestAPI(t *testing.T, limits QueryLimits, handlers ...http.Handler) *http.ServeMux {
 	t.Helper()
-	srv := httptest.NewServer(h)
-	t.Cleanup(srv.Close)
 	a, err := NewWithQueryLimits(nil, []string{"demo"}, nil, 0, DiscoveryOptions{}, limits)
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.backends = []backend{{url: srv.URL, client: srv.Client()}}
+	for _, h := range handlers {
+		srv := httptest.NewServer(h)
+		t.Cleanup(srv.Close)
+		a.backends = append(a.backends, backend{url: srv.URL, client: srv.Client()})
+	}
 	mux := http.NewServeMux()
 	a.RegisterQueries(mux, "")
 	return mux

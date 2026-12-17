@@ -108,6 +108,15 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 	}
 	req.Matchers = wireMatchers(matchers)
 	req.MaxChunkBytes = q.limits.MaxFetchedChunkBytes
+	if q.readXOR && len(q.backends) > 1 {
+		source, err := q.selectShardedStream(ctx, req)
+		if err != nil {
+			return storage.ErrSeriesSet(err)
+		}
+		if source != nil {
+			return source
+		}
+	}
 	chunkBytesLeft := req.MaxChunkBytes
 	positions := make(map[string]int)
 	var all []*series
@@ -224,7 +233,7 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 		offered, enhanced := demand.request(req)
 		switch {
 		case req.AcceptXOR:
-			var source storage.SeriesSet
+			var source *sourceChunkSet
 			source, err = q.selectStreamSeries(ctx, b, req, &chunkBytesLeft, func(in promwire.Series) error { return visit(in, false) })
 			if source != nil {
 				return source
