@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/promql"
 	"github.com/prometheus/prometheus/promql/parser"
@@ -30,6 +31,7 @@ const (
 
 // API serves the JSON query endpoints with a patched Prometheus engine.
 type API struct {
+	requestDuration       *prometheus.HistogramVec
 	engine                *promql.Engine
 	backends              []backend
 	tenants               map[string]struct{}

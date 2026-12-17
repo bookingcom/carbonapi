@@ -7,6 +7,9 @@ import (
 	"io"
 	"net/http"
 	"sync"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 // AdmissionOptions limits evaluations across the process and by tenant.
@@ -43,7 +46,8 @@ var errQueryQueueFull = errors.New("too many outstanding requests")
 
 // Only tenants with waiting requests are on the round-robin list.
 type queryAdmission struct {
-	options AdmissionOptions
+	options   AdmissionOptions
+	queueWait *prometheus.HistogramVec
 
 	mu      sync.Mutex
 	active  int
@@ -100,6 +104,10 @@ func (a *queryAdmission) acquire(ctx context.Context, id string) (func(), error)
 		return nil, errQueryQueueFull
 	}
 
+	var enqueued time.Time
+	if a.queueWait != nil {
+		enqueued = time.Now()
+	}
 	w := &queryWaiter{ready: make(chan struct{})}
 	w.elem = tenant.queue.PushBack(w)
 	if tenant.turn == nil {
@@ -112,7 +120,18 @@ func (a *queryAdmission) acquire(ctx context.Context, id string) (func(), error)
 	case <-w.ready:
 	case <-ctx.Done():
 	}
-	if err := ctx.Err(); err != nil {
+	err := ctx.Err()
+	if a.queueWait != nil {
+		outcome := "admitted"
+		switch err {
+		case context.Canceled:
+			outcome = "canceled"
+		case context.DeadlineExceeded:
+			outcome = "timeout"
+		}
+		a.queueWait.WithLabelValues(outcome).Observe(time.Since(enqueued).Seconds())
+	}
+	if err != nil {
 		a.mu.Lock()
 		if w.elem != nil {
 			a.dequeue(tenant, w)

@@ -277,6 +277,13 @@ Go toolchain, Prometheus module and go-carbon module in
 `promreader_build_info`. Keep that endpoint on the operator-facing gateway
 allowlist. The optional listener path prefix also applies to `/metrics`.
 
+| Metric | Labels | Records |
+| --- | --- | --- |
+| `promreader_http_request_duration_seconds` | `route`, `status_code` | One observation per completed public API response, including queueing, evaluation and encoding. Both API mounts share route names. The classic buckets include 2.5 seconds. |
+| `promreader_admission_queue_wait_seconds` | `outcome` | Time spent waiting after enqueue, with outcomes `admitted`, `canceled` and `timeout`. |
+| `promreader_backend_select_attempts_total` | `backend_kind`, `outcome` | One count per Select operation, including fallback attempts. Backend kinds are `http` and `in_process`. Outcomes are `success`, `error`, `canceled` and `declined` (the backend could not confirm a requested capability). |
+
+
 Strict `promreader` keeps up to 1,024 parsed expressions with an 8 MiB
 estimated memory budget. Each evaluation gets its own tree. To override
 the budget, set both `prometheus.parse_cache.max_entries` and

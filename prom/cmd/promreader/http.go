@@ -15,6 +15,13 @@ import (
 func readerHandler(api *promapi.API, cfg readerConfig, ready *readiness) http.Handler {
 	mux := http.NewServeMux()
 	prefix := cfg.Prefix
+	if cfg.OperatorMetrics {
+		registry := prometheus.NewRegistry()
+		if api != nil {
+			api.RegisterMetrics(registry)
+		}
+		mux.Handle("GET "+prefix+"/metrics", operatorMetrics(registry))
+	}
 	if api == nil {
 		mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 			http.Error(w, "backend is starting", http.StatusServiceUnavailable)
@@ -25,14 +32,11 @@ func readerHandler(api *promapi.API, cfg readerConfig, ready *readiness) http.Ha
 		api.RegisterControl(mux, prefix)
 	}
 	mux.Handle("GET "+prefix+"/ready", ready)
-	if cfg.OperatorMetrics {
-		mux.Handle("GET "+prefix+"/metrics", operatorMetrics())
-	}
 	return handlers.ProxyHeaders(mux)
 }
 
 // Report the running build independently of the compatibility identity.
-func operatorMetrics() http.Handler {
+func operatorMetrics(registry *prometheus.Registry) http.Handler {
 	versions := prometheus.Labels{
 		"version": BuildVersion, "go_version": runtime.Version(),
 		"prometheus_version": "unknown", "go_carbon_version": "unknown",
@@ -61,7 +65,6 @@ func operatorMetrics() http.Handler {
 		ConstLabels: versions,
 	})
 	info.Set(1)
-	registry := prometheus.NewRegistry()
 	registry.MustRegister(info, collectors.NewGoCollector())
 	return promhttp.HandlerFor(registry, promhttp.HandlerOpts{})
 }

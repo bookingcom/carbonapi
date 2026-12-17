@@ -58,7 +58,9 @@ func NewWithBackendTransport(address string, transport http.RoundTripper, tenant
 			Transport:     transport,
 			CheckRedirect: rejectBackendRedirect,
 		}
-		return []backend{newBackend(address, client, 0)}, nil
+		local := newBackend(address, client, 0)
+		local.kind = "in_process"
+		return []backend{local}, nil
 	})
 }
 
