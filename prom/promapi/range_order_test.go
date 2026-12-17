@@ -54,31 +54,33 @@ func testRangeFrontendLabelOrder(t *testing.T, newAPI func(*testing.T, []engineF
 			api := newAPI(t, data, tc.split, options)
 			mux := http.NewServeMux()
 			api.RegisterQueries(mux, "")
-			params := url.Values{"start": {"11"}, "end": {"13"}, "step": {"1"}, "query": {"demo_order"}}
-			response := (engineRouteRequest{tc.prefix, "query_range", params}).serve(mux)
-			if response.Code != http.StatusOK {
-				t.Fatalf("status %d: %s", response.Code, response.Body)
-			}
-			var body struct {
-				Data struct {
-					Result []struct {
-						Metric map[string]string
-						Values [][]json.RawMessage
+			for _, expr := range []string{"demo_order", "topk(3, demo_order)", "bottomk(3, demo_order)"} {
+				params := url.Values{"start": {"11"}, "end": {"13"}, "step": {"1"}, "query": {expr}}
+				response := (engineRouteRequest{tc.prefix, "query_range", params}).serve(mux)
+				if response.Code != http.StatusOK {
+					t.Fatalf("status %d: %s", response.Code, response.Body)
+				}
+				var body struct {
+					Data struct {
+						Result []struct {
+							Metric map[string]string
+							Values [][]json.RawMessage
+						}
 					}
 				}
-			}
-			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
-				t.Fatal(err)
-			}
-			var order []string
-			for _, series := range body.Data.Result {
-				order = append(order, series.Metric["zone"])
-				if len(series.Values) != 3 || string(series.Values[0][1]) != `"1"` || string(series.Values[2][1]) != `"2"` {
-					t.Fatalf("unexpected values for %s: %s", series.Metric["zone"], response.Body)
+				if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+					t.Fatal(err)
 				}
-			}
-			if !slices.Equal(order, tc.want) {
-				t.Fatalf("series order %v, want %v", order, tc.want)
+				var order []string
+				for _, series := range body.Data.Result {
+					order = append(order, series.Metric["zone"])
+					if len(series.Values) != 3 || string(series.Values[0][1]) != `"1"` || string(series.Values[2][1]) != `"2"` {
+						t.Fatalf("unexpected values for %s: %s", series.Metric["zone"], response.Body)
+					}
+				}
+				if !slices.Equal(order, tc.want) {
+					t.Fatalf("%s: series order %v, want %v", expr, order, tc.want)
+				}
 			}
 		})
 	}
