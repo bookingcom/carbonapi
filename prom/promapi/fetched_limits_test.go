@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -29,10 +30,14 @@ func TestHistoricalSeriesLimitEnvelope(t *testing.T) {
 	}
 }
 
-type selectLimitFixture struct{ io.ReadCloser }
+type selectLimitFixture struct {
+	io.ReadCloser
+	reason string
+	limit  int64
+}
 
-func (selectLimitFixture) SelectLimit() (string, int64) {
-	return "max_fetched_series_per_query", 200000
+func (f selectLimitFixture) SelectLimit() (string, int64) {
+	return f.reason, f.limit
 }
 
 type selectLimitTransport struct{}
@@ -42,7 +47,7 @@ func (selectLimitTransport) RoundTrip(*http.Request) (*http.Response, error) {
 		StatusCode: http.StatusBadRequest,
 		// The typed limiter is authoritative even when the response has no
 		// usable diagnostic to parse.
-		Body: selectLimitFixture{io.NopCloser(strings.NewReader("unrelated response body"))},
+		Body: selectLimitFixture{io.NopCloser(strings.NewReader("unrelated response body")), storeSeriesLimit, 200000},
 	}, nil
 }
 
@@ -119,6 +124,37 @@ func TestRemoteReadFetchedSeriesEnvelopeBySource(t *testing.T) {
 				if got.Code != tc.status || got.Body.String() != tc.body {
 					t.Fatalf("got %d %q, want %d %q", got.Code, got.Body, tc.status, tc.body)
 				}
+			}
+		})
+	}
+}
+
+func TestArchivedDiscoveryChunkLimit(t *testing.T) {
+	const want = `{"status":"error","errorType":"execution","error":"rpc error: code = Code(422) desc = expand series set: rpc error: code = Code(422) desc = the query exceeded the maximum number of chunks (limit: 6 chunks) (err-mimir-max-chunks-per-query). Consider reducing the time range and/or number of series selected by the query. One way to reduce the number of selected series is to add more label matchers to the query. Otherwise, to adjust the related per-tenant limit, configure -querier.max-fetched-chunks-per-query, or contact your service administrator."}`
+	for _, tc := range []struct {
+		name string
+		body io.ReadCloser
+	}{
+		{"typed", selectLimitFixture{http.NoBody, storeChunksLimit, 6}},
+		{"wire", io.NopCloser(strings.NewReader("per-tenant limit exceeded: max_fetched_chunks_per_query (limit: 6)\n"))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			transport := schedulingTransport(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path != "/prom/v1/select" {
+					t.Fatalf("unexpected backend path %q", r.URL.Path)
+				}
+				return &http.Response{StatusCode: http.StatusBadRequest, Body: tc.body}, nil
+			})
+			api, err := NewWithBackendTransport("http://sealed.example", transport, []string{"demo"}, 0,
+				DiscoveryOptions{}, QueryLimits{}, FrontendOptions{Engine: "strict"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mux := http.NewServeMux()
+			api.RegisterDiscovery(mux, "/metrics")
+			got := discoveryRequest(mux, http.MethodGet, "/api/v1/series", url.Values{"match[]": {"demo_metric"}}, "demo")
+			if got.Code != http.StatusUnprocessableEntity || got.Body.String() != want {
+				t.Fatalf("got %d %s, want 422 %s", got.Code, got.Body, want)
 			}
 		})
 	}
