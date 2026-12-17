@@ -151,6 +151,37 @@ func engineRouteAPIWithOptions(t *testing.T, data []engineFixtureSeries, split t
 	return a
 }
 
+func TestInstantGapResponseByRoute(t *testing.T) {
+	data := []engineFixtureSeries{{
+		metric: "ap_dense",
+		labels: []promwire.Label{{Name: "fixture", Value: "dense"}},
+		points: []promwire.Sample{
+			{Timestamp: 1797292928000, Value: 5},
+			{Timestamp: 1797292929000, Value: 4},
+		},
+	}}
+	api := engineRouteAPI(t, data, 24*time.Hour, "strict")
+	params := url.Values{"query": {"ap_dense"}, "time": {"1797292928.500"}}
+	for _, tc := range []struct {
+		name, listenerPrefix, routePrefix, timestamp string
+	}{
+		{"frontend", "", "/prometheus", "1797292928.5"},
+		{"direct-with-prefix", "/prometheus", "/prometheus", "1797292928.500"},
+		{"frontend-with-prefix", "/prometheus", "/prometheus/prometheus", "1797292928.5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			api.RegisterQueries(mux, tc.listenerPrefix)
+			got := (engineRouteRequest{tc.routePrefix, "query", params}).serve(mux)
+			want := `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"ap_dense","fixture":"dense"},"value":[` +
+				tc.timestamp + `,"5"]}]}}`
+			if got.Code != http.StatusOK || got.Body.String() != want {
+				t.Fatalf("got HTTP %d %s, want HTTP 200 %s", got.Code, got.Body, want)
+			}
+		})
+	}
+}
+
 func TestEngineRouteCompatibility(t *testing.T) {
 	// Capture oracle: Mimir 3.0.1 direct querier and 24-hour query
 	// frontend, with the input in engineCompatData. The direct route
