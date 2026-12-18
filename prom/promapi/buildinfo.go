@@ -40,14 +40,14 @@ func (info BuildInfo) defaults() BuildInfo {
 func (a *API) RegisterControl(mux *http.ServeMux, prefix string) {
 	direct := prefix + "/api/v1/"
 	frontend := prefix + "/prometheus/api/v1/"
-	mux.HandleFunc(direct+"status/buildinfo", a.serveBuildInfo)
-	mux.HandleFunc(frontend+"status/buildinfo", a.serveBuildInfo)
-	mux.HandleFunc(prefix+"/alertmanager/api/v1/status/buildinfo", a.alertmanagerBuildInfo)
+	a.handle(mux, direct+"status/buildinfo", "buildinfo", a.serveBuildInfo)
+	a.handle(mux, frontend+"status/buildinfo", "buildinfo", a.serveBuildInfo)
+	a.handle(mux, prefix+"/alertmanager/api/v1/status/buildinfo", "buildinfo", a.alertmanagerBuildInfo)
 	for _, endpoint := range []string{"label_names", "label_values", "active_series", "active_native_histogram_metrics"} {
 		if !a.frontendOnlyControl {
-			mux.HandleFunc(direct+"cardinality/"+endpoint, a.cardinalityHandler(endpoint, false))
+			a.handle(mux, direct+"cardinality/"+endpoint, "cardinality", a.cardinalityHandler(endpoint, false))
 		}
-		mux.HandleFunc(frontend+"cardinality/"+endpoint, a.cardinalityHandler(endpoint, true))
+		a.handle(mux, frontend+"cardinality/"+endpoint, "cardinality", a.cardinalityHandler(endpoint, true))
 	}
 }
 

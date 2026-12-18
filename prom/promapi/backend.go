@@ -20,16 +20,18 @@ import (
 )
 
 type backend struct {
-	url          string
-	client       *http.Client
-	capabilities *atomic.Uint32
-	rangeKey     *atomic.Pointer[[ed25519.PublicKeySize]byte]
-	cacheIndex   int
+	url           string
+	client        *http.Client
+	capabilities  *atomic.Uint32
+	rangeKey      *atomic.Pointer[[ed25519.PublicKeySize]byte]
+	cacheIndex    int
+	kind          string
+	selectMetrics *selectMetrics
 }
 
 func newBackend(address string, client *http.Client, cacheIndex int) backend {
 	return backend{
-		url: strings.TrimRight(address, "/"), client: client, cacheIndex: cacheIndex,
+		url: strings.TrimRight(address, "/"), client: client, cacheIndex: cacheIndex, kind: "http",
 		capabilities: new(atomic.Uint32), rangeKey: new(atomic.Pointer[[ed25519.PublicKeySize]byte]),
 	}
 }
@@ -218,7 +220,15 @@ func (b backend) readSelect(ctx context.Context, path string, req promwire.Selec
 	return b.readSelectWithCapabilities(ctx, path, req, read, 0, 0, nil)
 }
 
-func (b backend) readSelectWithCapabilities(ctx context.Context, path string, req promwire.SelectRequest, read func(io.Reader) error, learn, required selectCapabilities, inspect func(http.Header) error) (readErr error) {
+func (b backend) readSelectWithCapabilities(ctx context.Context, path string, req promwire.SelectRequest, read func(io.Reader) error, learn, required selectCapabilities, inspect func(http.Header) error) error {
+	err := b.readSelectResponse(ctx, path, req, read, learn, required, inspect)
+	if b.selectMetrics != nil && path == selectPath {
+		b.selectMetrics.observe(err)
+	}
+	return err
+}
+
+func (b backend) readSelectResponse(ctx context.Context, path string, req promwire.SelectRequest, read func(io.Reader) error, learn, required selectCapabilities, inspect func(http.Header) error) (readErr error) {
 	body := promwire.EncodeSelectRequest(req)
 	r, err := http.NewRequestWithContext(ctx, http.MethodPost, b.url+"/prom/v1/"+path, bytes.NewReader(body))
 	if err != nil {

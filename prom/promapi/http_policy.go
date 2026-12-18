@@ -15,28 +15,28 @@ import (
 func (a *API) RegisterQueries(mux *http.ServeMux, prefix string) {
 	direct := prefix + "/api/v1/"
 	frontend := prefix + "/prometheus/api/v1/"
-	mux.HandleFunc(direct+"read", func(w http.ResponseWriter, r *http.Request) { a.read(w, r, false) })
-	mux.HandleFunc(frontend+"read", func(w http.ResponseWriter, r *http.Request) { a.read(w, r, true) })
-	mux.HandleFunc(direct+"metadata", querierHTTP(func(w http.ResponseWriter, r *http.Request) {
+	a.handle(mux, direct+"read", "remote_read", func(w http.ResponseWriter, r *http.Request) { a.read(w, r, false) })
+	a.handle(mux, frontend+"read", "remote_read", func(w http.ResponseWriter, r *http.Request) { a.read(w, r, true) })
+	a.handle(mux, direct+"metadata", "metadata", querierHTTP(func(w http.ResponseWriter, r *http.Request) {
 		a.metadata(w, r, false)
 	}, querierPolicy{getOnly: true}))
-	mux.HandleFunc(frontend+"metadata", frontendHTTP(func(w http.ResponseWriter, r *http.Request) {
+	a.handle(mux, frontend+"metadata", "metadata", frontendHTTP(func(w http.ResponseWriter, r *http.Request) {
 		a.metadata(w, r, true)
 	}, true))
-	mux.HandleFunc(direct+"query_exemplars", querierHTTP(a.queryExemplars, querierPolicy{}))
-	mux.HandleFunc(frontend+"query_exemplars", querierHTTP(a.queryExemplars, querierPolicy{frontend: true}))
-	mux.HandleFunc(direct+"query", querierHTTP(a.Query, querierPolicy{}))
-	mux.HandleFunc(direct+"query_range", querierHTTP(a.QueryRange, querierPolicy{}))
-	mux.HandleFunc(frontend+"query", frontendHTTP(func(w http.ResponseWriter, r *http.Request) {
+	a.handle(mux, direct+"query_exemplars", "query_exemplars", querierHTTP(a.queryExemplars, querierPolicy{}))
+	a.handle(mux, frontend+"query_exemplars", "query_exemplars", querierHTTP(a.queryExemplars, querierPolicy{frontend: true}))
+	a.handle(mux, direct+"query", "query", querierHTTP(a.Query, querierPolicy{}))
+	a.handle(mux, direct+"query_range", "query_range", querierHTTP(a.QueryRange, querierPolicy{}))
+	a.handle(mux, frontend+"query", "query", frontendHTTP(func(w http.ResponseWriter, r *http.Request) {
 		a.query(w, r, true)
 	}, false))
-	mux.HandleFunc(frontend+"query_range", frontendHTTP(func(w http.ResponseWriter, r *http.Request) {
+	a.handle(mux, frontend+"query_range", "query_range", frontendHTTP(func(w http.ResponseWriter, r *http.Request) {
 		a.queryRange(w, r, true)
 	}, false))
 	if !a.frontendOnlyControl {
-		mux.HandleFunc(direct+"format_query", querierHTTP(a.formatQuery, querierPolicy{flush: true}))
+		a.handle(mux, direct+"format_query", "format_query", querierHTTP(a.formatQuery, querierPolicy{flush: true}))
 	}
-	mux.HandleFunc(frontend+"format_query", querierHTTP(func(w http.ResponseWriter, r *http.Request) {
+	a.handle(mux, frontend+"format_query", "format_query", querierHTTP(func(w http.ResponseWriter, r *http.Request) {
 		a.formatQueryRoute(w, r, true)
 	}, querierPolicy{frontend: true, flush: true}))
 }

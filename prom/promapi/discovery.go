@@ -69,17 +69,17 @@ func (a *API) RegisterDiscovery(mux *http.ServeMux, prefix string) {
 		base := prefix + mount + "/api/v1/"
 		frontend := mount != ""
 		for _, route := range []struct {
-			pattern, path string
+			pattern, path, label string
 		}{
-			{"labels", labelNamesPath},
-			{"label/{name}/values", labelValuesPath},
-			{"series", selectPath},
+			{"labels", labelNamesPath, "labels"},
+			{"label/{name}/values", labelValuesPath, "label_values"},
+			{"series", selectPath, "series"},
 		} {
 			policy := querierPolicy{
 				discovery: true, getOnly: route.path == labelValuesPath, frontend: frontend,
 				allowDelete: route.path == selectPath && a.frontendOnlyControl,
 			}
-			mux.HandleFunc(base+route.pattern, querierHTTP(func(w http.ResponseWriter, r *http.Request) {
+			a.handle(mux, base+route.pattern, route.label, querierHTTP(func(w http.ResponseWriter, r *http.Request) {
 				if policy.allowDelete && r.Method == http.MethodDelete {
 					// Sealed inventories cannot delete series. Preserve the reference error.
 					if _, ok := a.formatTenantScope(w, r); ok {
@@ -91,7 +91,7 @@ func (a *API) RegisterDiscovery(mux *http.ServeMux, prefix string) {
 			}, policy))
 		}
 	}
-	mux.HandleFunc(prefix+"/api/v1/user_stats", frontendHTTP(a.userStats, true))
+	a.handle(mux, prefix+"/api/v1/user_stats", "user_stats", frontendHTTP(a.userStats, true))
 }
 
 func (a *API) discover(w http.ResponseWriter, r *http.Request, path string, frontend bool) {
