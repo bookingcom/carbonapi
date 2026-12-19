@@ -1,0 +1,63 @@
+--- a/vendor/github.com/prometheus/prometheus/promql/engine.go
++++ b/vendor/github.com/prometheus/prometheus/promql/engine.go
+@@ -2406,6 +2406,12 @@
+ 	}
+ 
+ 	return mat, annos
++}
++
++// instantFloatCursor provides the latest float in the open-left lookback window.
++// It requires strictly increasing samples and is used on increasing evaluation steps.
++type instantFloatCursor interface {
++	SeekLatestFloat(t, lookbackStart int64) (int64, float64, bool)
+ }
+ 
+ // evalSeries generates a Matrix between ev.startTimestamp and ev.endTimestamp (inclusive), each point spaced ev.interval apart, from series given offset.
+@@ -2417,7 +2423,10 @@
+ 
+ 	mat := make(Matrix, 0, len(series))
+ 	var prevSS *Series
+-	it := storage.NewMemoizedEmptyIterator(durationMilliseconds(ev.lookbackDelta))
++	lookback := durationMilliseconds(ev.lookbackDelta)
++	useFloatCursor := ev.strictCompatibility && !ev.disableRangeFastPaths && offset == 0 &&
++		numSteps > 1 && lookback > 0 && ev.startTimestamp > math.MinInt64+lookback
++	it := storage.NewMemoizedEmptyIterator(lookback)
+ 	var chkIter chunkenc.Iterator
+ 	for i, s := range series {
+ 		var estimated memorySeriesPoints
+@@ -2426,14 +2435,33 @@
+ 		}
+ 
+ 		chkIter = s.Iterator(chkIter)
+-		it.Reset(chkIter)
++		var floatCursor instantFloatCursor
++		if useFloatCursor {
++			if cursor, ok := chkIter.(instantFloatCursor); ok {
++				if ordered, ok := s.(interface{ OrderedFloats() bool }); ok && ordered.OrderedFloats() {
++					floatCursor = cursor
++				}
++			}
++		}
++		if floatCursor == nil {
++			it.Reset(chkIter)
++		}
+ 		ss := Series{
+ 			Metric: s.Labels(),
+ 		}
+ 
+ 		for ts, step := ev.startTimestamp, -1; ts <= ev.endTimestamp; ts += ev.interval {
+ 			step++
+-			_, origT, f, h, ok := ev.vectorSelectorSingle(it, offset, ts)
++			var origT int64
++			var f float64
++			var h *histogram.FloatHistogram
++			var ok bool
++			if floatCursor != nil {
++				origT, f, ok = floatCursor.SeekLatestFloat(ts, ts-lookback)
++				ok = ok && !value.IsStaleNaN(f)
++			} else {
++				_, origT, f, h, ok = ev.vectorSelectorSingle(it, offset, ts)
++			}
+ 			if !ok {
+ 				continue
+ 			}

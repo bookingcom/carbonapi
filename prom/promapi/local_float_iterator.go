@@ -41,6 +41,30 @@ func (it *localFloatIterator) Seek(t chunkTimestamp) chunkenc.ValueType {
 	return chunkenc.ValFloat
 }
 
+// SeekLatestFloat finds the last point in (lookbackStart, t]. The evaluator
+// calls it on an ordered float series with ascending evaluation timestamps.
+func (it *localFloatIterator) SeekLatestFloat(t, lookbackStart int64) (int64, float64, bool) {
+	points := it.samples
+	i := max(it.index, 0)
+	if i < len(points) && points[i].Timestamp < lookbackStart {
+		// Skip samples before the window after a wide step.
+		it.Seek(lookbackStart)
+		i = it.index
+	}
+	for i < len(points) && points[i].Timestamp < t {
+		i++
+	}
+	it.index = i
+	if i < len(points) && points[i].Timestamp == t {
+		return t, points[i].Value, true
+	}
+	if i > 0 && points[i-1].Timestamp > lookbackStart {
+		p := &points[i-1]
+		return p.Timestamp, p.Value, true
+	}
+	return 0, 0, false
+}
+
 func (it *localFloatIterator) At() (int64, float64) {
 	p := &it.samples[it.index]
 	return p.Timestamp, p.Value

@@ -74,3 +74,4 @@ the full interval.
 | `prometheus-skip-unrecorded-trace-formatting.patch` | Format trace attributes only for recording spans. | Check recorded query and selector attributes. |
 | `prometheus-size-range-output-points.patch` | Reuse a scratch row for sparse range output. | Compare single- and multi-series range output. |
 | `prometheus-test-range-point-pool-bytes.patch` | Pin idle backing-array bytes in the large strict float pool. | Fill each large class with its maximum capacity and check the total and oversized rejection. |
+| `prometheus-instant-float-cursor.patch` | On a strict, unoffset range grid, let an ordered local float iterator return the latest sample within lookback. Other series use the memoized iterator. The evaluator still handles staleness, sample accounting and point output. | Compare the local and memoized selectors at lookback edges and across gaps, stale markers and signed zeros. Check mixed histograms on the memoized path. |
