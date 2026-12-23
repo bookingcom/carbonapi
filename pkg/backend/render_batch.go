@@ -2,9 +2,12 @@ package backend
 
 import (
 	"context"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/bookingcom/carbonapi/pkg/types"
 	"github.com/bookingcom/carbonapi/pkg/util"
@@ -83,7 +86,9 @@ func (b *Backend) renderMetrics(ctx context.Context, request types.RenderRequest
 
 func (b *Backend) renderOne(r *renderReq) {
 	t := prometheus.NewTimer(b.render.duration)
+	start := time.Now()
 	res, err := b.renderMetrics(r.Ctx, r.RenderRequest)
+	b.logProbeRender(r, start, err, len(res))
 	t.ObserveDuration()
 	if err != nil {
 		r.Errors <- b.renderError(err)
@@ -107,6 +112,9 @@ func (b *Backend) renderBatch(batch []*renderReq) {
 	request.Targets = targets
 	res, err := b.renderMetrics(batch[0].Ctx, request)
 	t.ObserveDuration()
+	for _, r := range batch {
+		b.logProbeRender(r, time.Time{}, err, len(res))
+	}
 	if err != nil {
 		if util.StableRenderBatch(batch[0].Ctx) && batch[0].Ctx.Err() == nil {
 			// Preserve each literal's result when one bad target makes a
@@ -155,4 +163,20 @@ func (b *Backend) renderIndividually(batch []*renderReq) {
 		go func(r *renderReq) { defer wg.Done(); b.renderOne(r) }(r)
 	}
 	wg.Wait()
+}
+
+// Probe-only diagnostics include queue time; write Debug entries directly so
+// enabling them does not enable verbose logging for ordinary production reads.
+func (b Backend) logProbeRender(r *renderReq, networkStart time.Time, err error, series int) {
+	for _, target := range r.Targets {
+		if !strings.HasPrefix(target, "carbon.probe.availability.") {
+			continue
+		}
+		fields := []zap.Field{zap.String("request_id", util.GetUUID(r.Ctx)), zap.String("backend", b.GetServerAddress()), zap.Strings("targets", r.Targets), zap.Duration("elapsed", time.Since(r.StartTime)), zap.Int("series", series), zap.Error(err)}
+		if !networkStart.IsZero() {
+			fields = append(fields, zap.Duration("queue_elapsed", networkStart.Sub(r.StartTime)), zap.Duration("network_elapsed", time.Since(networkStart)))
+		}
+		_ = b.Logger().Core().Write(zapcore.Entry{Level: zapcore.DebugLevel, Time: time.Now(), Message: "probe backend render finished"}, fields)
+		return
+	}
 }

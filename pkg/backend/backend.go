@@ -186,6 +186,7 @@ func (b *Backend) Proc() {
 			b.render.inQueue.Sub(float64(weight))
 			if err := limiter.Acquire(r.Ctx, weight); err != nil {
 				for _, req := range batch {
+					b.logProbeRender(req, time.Time{}, err, 0)
 					req.Errors <- err
 				}
 				continue

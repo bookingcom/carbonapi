@@ -1,11 +1,15 @@
 package util
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 type renderBatchContext struct {
 	context.Context
 	maxTargets int
 	stable     bool
+	identity   *renderBatchContext
 }
 
 // WithStableRenderBatch marks an atomically queued, complete literal group.
@@ -32,7 +36,24 @@ func WithRenderBatch(ctx context.Context, maxTargets int) context.Context {
 // Wrapping its context again disables coalescing rather than sharing deadlines.
 func RenderBatch(ctx context.Context) (id any, maxTargets int) {
 	if c, ok := ctx.(*renderBatchContext); ok {
+		if c.identity != nil {
+			return c.identity, c.maxTargets
+		}
 		return c, c.maxTargets
 	}
 	return nil, 1
+}
+
+// WithRenderTimeout preserves a known expansion identity while bounding its
+// backend attempts. Arbitrary context wrapping still disables coalescing.
+func WithRenderTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	bounded, cancel := context.WithTimeout(ctx, timeout)
+	if c, ok := ctx.(*renderBatchContext); ok {
+		identity := c
+		if c.identity != nil {
+			identity = c.identity
+		}
+		return &renderBatchContext{Context: bounded, maxTargets: c.maxTargets, stable: c.stable, identity: identity}, cancel
+	}
+	return bounded, cancel
 }
