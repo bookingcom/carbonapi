@@ -40,6 +40,9 @@ func (f *movingMedian) Do(ctx context.Context, e parser.Expr, from, until int32,
 
 	var argstr string
 
+	if len(e.Args()) < 2 {
+		return nil, parser.ErrMissingArgument
+	}
 	switch e.Args()[1].Type() {
 	case parser.EtConst:
 		n, err = e.GetIntArg(1)
@@ -55,6 +58,9 @@ func (f *movingMedian) Do(ctx context.Context, e parser.Expr, from, until int32,
 	}
 	if err != nil {
 		return nil, err
+	}
+	if n < 0 {
+		return nil, fmt.Errorf("%s: %w: %d", e.Target(), parser.ErrInvalidArgumentValue, n)
 	}
 
 	windowSize := n
@@ -92,6 +98,16 @@ func (f *movingMedian) Do(ctx context.Context, e parser.Expr, from, until int32,
 		r.IsAbsent = make([]bool, len(a.Values)-offset)
 		r.StartTime = from
 		r.StopTime = until
+
+		if windowSize == 0 {
+			// A window shorter than one step holds no points (moving does the same).
+			for i := range r.Values {
+				r.Values[i] = math.NaN()
+				r.IsAbsent[i] = true
+			}
+			result = append(result, &r)
+			continue
+		}
 
 		data := movingmedian.NewMovingMedian(windowSize)
 
