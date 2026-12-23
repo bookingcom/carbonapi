@@ -57,6 +57,9 @@ func (f *applyByNode) Do(ctx context.Context, e parser.Expr, from, until int32, 
 	for _, a := range args {
 		metric := helper.ExtractMetric(a.Name)
 		nodes := strings.Split(metric, ".")
+		if field < 0 || field >= len(nodes) {
+			return nil, fmt.Errorf("%s: %w: %d", e.Target(), parser.ErrInvalidArgumentValue, field)
+		}
 		node := strings.Join(nodes[0:field+1], ".")
 		newTarget := strings.Replace(callback, "%", node, -1)
 

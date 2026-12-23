@@ -34,8 +34,12 @@ func HoltWintersAnalysis(series []float64, step int32) ([]float64, []float64) {
 		gamma = 0.1
 	)
 
-	// season is currently one day
-	seasonLength := 24 * 60 * 60 / int(step)
+	// season is currently one day; a step of a day or more leaves a
+	// one-point season, where the next point's season is the current point.
+	seasonLength := 1
+	if step > 0 && int(step) < 24*60*60 {
+		seasonLength = 24 * 60 * 60 / int(step)
+	}
 
 	var (
 		intercepts  []float64
@@ -96,13 +100,11 @@ func HoltWintersAnalysis(series []float64, step int32) ([]float64, []float64) {
 		}
 
 		lastSeasonal := getLastSeasonal(i)
-		nextLastSeasonal := getLastSeasonal(i + 1)
 		lastSeasonalDev := getLastDeviation(i)
 
 		intercept := holtWintersIntercept(alpha, actual, lastSeasonal, lastIntercept, lastSlope)
 		slope := holtWintersSlope(beta, intercept, lastIntercept, lastSlope)
 		seasonal := holtWintersSeasonal(gamma, actual, intercept, lastSeasonal)
-		nextPred = intercept + slope + nextLastSeasonal
 		deviation := holtWintersDeviation(gamma, actual, prediction, lastSeasonalDev)
 
 		intercepts = append(intercepts, intercept)
@@ -110,6 +112,10 @@ func HoltWintersAnalysis(series []float64, step int32) ([]float64, []float64) {
 		seasonals = append(seasonals, seasonal)
 		predictions = append(predictions, prediction)
 		deviations = append(deviations, deviation)
+
+		// Read the next point's season once this point's is stored: with a
+		// one-point season it is the value just appended.
+		nextPred = intercept + slope + getLastSeasonal(i+1)
 	}
 
 	return predictions, deviations

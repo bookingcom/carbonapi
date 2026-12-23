@@ -2,6 +2,7 @@ package reduce
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/bookingcom/carbonapi/pkg/expr/helper"
 	"github.com/bookingcom/carbonapi/pkg/expr/interfaces"
@@ -72,8 +73,15 @@ func (f *reduce) Do(ctx context.Context, e parser.Expr, from, until int32, value
 	for _, series := range seriesList {
 		metric := helper.ExtractMetric(series.Name)
 		nodes := strings.Split(metric, ".")
-		reduceNodeKey := nodes[reduceNode]
-		nodes[reduceNode] = "reduce." + reduceFunction
+		index := reduceNode
+		if index < 0 {
+			index += len(nodes)
+		}
+		if index < 0 || index >= len(nodes) {
+			return nil, fmt.Errorf("%s: %w: %d", e.Target(), parser.ErrInvalidArgumentValue, reduceNode)
+		}
+		reduceNodeKey := nodes[index]
+		nodes[index] = "reduce." + reduceFunction
 		aliasName := strings.Join(nodes, ".")
 		_, exist := reduceGroups[aliasName]
 		if !exist {

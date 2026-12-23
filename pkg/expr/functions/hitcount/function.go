@@ -37,6 +37,9 @@ func (f *hitcount) Do(ctx context.Context, e parser.Expr, from, until int32, val
 	if err != nil {
 		return nil, err
 	}
+	if len(args) == 0 {
+		return nil, nil
+	}
 
 	bucketSize, err := e.GetIntervalArg(1, 1)
 	if err != nil {

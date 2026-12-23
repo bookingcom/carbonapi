@@ -39,6 +39,9 @@ func (f *moving) Do(ctx context.Context, e parser.Expr, from, until int32, value
 
 	var argstr string
 
+	if len(e.Args()) < 2 {
+		return nil, parser.ErrMissingArgument
+	}
 	switch e.Args()[1].Type() {
 	case parser.EtConst:
 		n, err = e.GetIntArg(1)
@@ -54,6 +57,9 @@ func (f *moving) Do(ctx context.Context, e parser.Expr, from, until int32, value
 	}
 	if err != nil {
 		return nil, err
+	}
+	if n < 0 {
+		return nil, fmt.Errorf("%s: %w: %d", e.Target(), parser.ErrInvalidArgumentValue, n)
 	}
 
 	windowSize := n

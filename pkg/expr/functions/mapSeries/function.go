@@ -2,6 +2,7 @@ package mapSeries
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/bookingcom/carbonapi/pkg/expr/helper"
@@ -53,7 +54,14 @@ func (f *mapSeries) Do(ctx context.Context, e parser.Expr, from, until int32, va
 		nodes := strings.Split(metric, ".")
 		nodeKey := make([]string, 0, len(fields))
 		for _, f := range fields {
-			nodeKey = append(nodeKey, nodes[f])
+			index := f
+			if index < 0 {
+				index += len(nodes)
+			}
+			if index < 0 || index >= len(nodes) {
+				return nil, fmt.Errorf("%s: %w: %d", e.Target(), parser.ErrInvalidArgumentValue, f)
+			}
+			nodeKey = append(nodeKey, nodes[index])
 		}
 		node := strings.Join(nodeKey, ".")
 		if len(groups[node]) == 0 {
