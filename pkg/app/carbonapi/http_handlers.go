@@ -922,6 +922,12 @@ func (app *App) getRenderRequests(ctx context.Context, m parser.MetricRequest, u
 		return nil, err
 	}
 
+	// Nothing matched the glob, so there is nothing to render. Sending the glob
+	// as a render request would only get another "no metrics found" back.
+	if len(glob.Matches) == 0 {
+		return nil, nil
+	}
+
 	if app.sendGlobs(glob) {
 		return []string{m.Metric}, nil
 	}
