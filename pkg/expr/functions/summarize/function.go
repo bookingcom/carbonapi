@@ -3,6 +3,7 @@ package summarize
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/bookingcom/carbonapi/pkg/expr/helper"
 	"github.com/bookingcom/carbonapi/pkg/expr/interfaces"
@@ -122,10 +123,8 @@ func (f *summarize) Do(ctx context.Context, e parser.Expr, from, until int32, va
 		bucketItems := 0
 		for i, v := range arg.Values {
 			bucketItems++
-			if !arg.IsAbsent[i] {
-				values = append(values, v)
-				absent = append(absent, false)
-			}
+			values = append(values, v)
+			absent = append(absent, arg.IsAbsent[i])
 
 			t += arg.StepTime
 
@@ -134,7 +133,7 @@ func (f *summarize) Do(ctx context.Context, e parser.Expr, from, until int32, va
 			}
 
 			if t >= bucketEnd {
-				r.Values[ridx], r.IsAbsent[ridx], err = helper.SummarizeValues(summarizeFunction, values, absent)
+				r.Values[ridx], r.IsAbsent[ridx], err = summarizeBucket(summarizeFunction, values, absent)
 				if err != nil {
 					return []*types.MetricData{}, err
 				}
@@ -148,7 +147,7 @@ func (f *summarize) Do(ctx context.Context, e parser.Expr, from, until int32, va
 
 		// last partial bucket
 		if bucketItems > 0 {
-			r.Values[ridx], r.IsAbsent[ridx], err = helper.SummarizeValues(summarizeFunction, values, absent)
+			r.Values[ridx], r.IsAbsent[ridx], err = summarizeBucket(summarizeFunction, values, absent)
 			if err != nil {
 				return []*types.MetricData{}, err
 			}
@@ -157,6 +156,14 @@ func (f *summarize) Do(ctx context.Context, e parser.Expr, from, until int32, va
 		results = append(results, &r)
 	}
 	return results, nil
+}
+
+// summarizeBucket aggregates one bucket. A bucket without any present points is absent.
+func summarizeBucket(f string, values []float64, absent []bool) (float64, bool, error) {
+	if !slices.Contains(absent, false) {
+		return 0, true, nil
+	}
+	return helper.SummarizeValues(f, values, absent)
 }
 
 // Description is auto-generated description, based on output of https://github.com/graphite-project/graphite-web

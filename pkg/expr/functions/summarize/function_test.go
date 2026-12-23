@@ -229,6 +229,51 @@ func TestEvalSummarize(t *testing.T) {
 			tenThirtyTwo,
 			tenThirtyTwo + 25*60,
 		},
+		{
+			"summarize(metric1,'3s','range')",
+			map[parser.MetricRequest][]*types.MetricData{
+				{"metric1", 0, 1}: {types.MakeMetricData("metric1", []float64{
+					1, 2, 3,
+					2, math.NaN(), 5,
+					math.NaN(), math.NaN(), math.NaN(),
+				}, 1, now32)},
+			},
+			[]float64{2, 3, math.NaN()},
+			"summarize(metric1,'3s','range')",
+			3,
+			now32,
+			now32 + 9,
+		},
+		{
+			"summarize(metric1,'3s','diff')",
+			map[parser.MetricRequest][]*types.MetricData{
+				{"metric1", 0, 1}: {types.MakeMetricData("metric1", []float64{
+					1, 2, 3,
+					2, math.NaN(), 5,
+					math.NaN(), math.NaN(), math.NaN(),
+				}, 1, now32)},
+			},
+			[]float64{-4, -3, math.NaN()},
+			"summarize(metric1,'3s','diff')",
+			3,
+			now32,
+			now32 + 9,
+		},
+		{
+			"summarize(metric1,'3s','multiply')",
+			map[parser.MetricRequest][]*types.MetricData{
+				{"metric1", 0, 1}: {types.MakeMetricData("metric1", []float64{
+					1, 2, 3,
+					2, math.NaN(), 5,
+					math.NaN(), math.NaN(), math.NaN(),
+				}, 1, now32)},
+			},
+			[]float64{6, math.NaN(), math.NaN()},
+			"summarize(metric1,'3s','multiply')",
+			3,
+			now32,
+			now32 + 9,
+		},
 	}
 
 	for _, tt := range tests {
