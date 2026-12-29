@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/go-graphite/go-carbon/prom"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/prompb"
 	"github.com/prometheus/prometheus/storage"
@@ -41,10 +42,11 @@ type Series struct {
 	ChunkSamples int
 	RangeOrder   []uint32
 
-	// In-process rows can carry the reader's immutable label set and range
-	// samples. Wire decoding always fills the fields above.
+	// In-process rows can carry immutable labels and samples. Wire decoding
+	// always fills the fields above.
 	LabelSet     labels.Labels
 	RangeSamples storage.Samples
+	LocalFloats  []prom.SelectSample
 }
 
 func appendBytes(b []byte, n protowire.Number, p []byte) []byte {

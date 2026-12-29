@@ -40,6 +40,24 @@ func (b backend) selectSeries(ctx context.Context, req promwire.SelectRequest, v
 	return b.readSelectWithCapabilities(ctx, selectPath, req, selectDecoder(req, visit), selectRangeCapabilities, 0, nil)
 }
 
+// Only query consumers that can iterate owned floats opt in to this body.
+type selectFloatRows interface {
+	ReadSelectFloatRows(func(SelectRow) error) error
+}
+
+func selectQueryDecoder(req promwire.SelectRequest, visit func(promwire.Series) error, localFloats bool) func(io.Reader) error {
+	decode := selectDecoder(req, visit)
+	if !localFloats {
+		return decode
+	}
+	return func(body io.Reader) error {
+		if rows, ok := body.(selectFloatRows); ok {
+			return rows.ReadSelectFloatRows(visit)
+		}
+		return decode(body)
+	}
+}
+
 func selectDecoder(req promwire.SelectRequest, visit func(promwire.Series) error) func(io.Reader) error {
 	return func(body io.Reader) error {
 		if rows, ok := body.(SelectRows); ok {
@@ -154,12 +172,12 @@ func (b backend) applySelectCapabilities(legacy promwire.SelectRequest, alignedS
 	return req, required
 }
 
-func (b backend) selectWithDemand(ctx context.Context, legacy promwire.SelectRequest, alignedStart int64, declinedRange selectCapabilities, visit func(promwire.Series, bool) error) error {
+func (b backend) selectWithDemand(ctx context.Context, legacy promwire.SelectRequest, alignedStart int64, declinedRange selectCapabilities, visit func(promwire.Series, bool) error, localFloats bool) error {
 	read := func(req promwire.SelectRequest, required selectCapabilities) error {
 		var keepSourceSeries bool
-		decode := selectDecoder(req, func(series promwire.Series) error {
+		decode := selectQueryDecoder(req, func(series promwire.Series) error {
 			return visit(series, keepSourceSeries)
-		})
+		}, localFloats)
 		learn := selectAllCapabilities &^ declinedRange
 		if legacy.KeepSourceSeries {
 			// Instant aggregation can observe sample-less inputs on the

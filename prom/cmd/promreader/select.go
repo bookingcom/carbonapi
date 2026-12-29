@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"slices"
 
 	"github.com/bookingcom/carbonapi/prom/promapi"
 	"github.com/go-graphite/go-carbon/prom"
@@ -150,7 +151,7 @@ func (r *localRangeRows) SelectRangeMetadata() promapi.SelectRangeMetadata {
 }
 
 func (r *localRangeRows) ReadSelectRows(visit func(promapi.SelectRow) error) error {
-	return r.readSelectRows(visit, true)
+	return r.readSelectRows(visit, true, false)
 }
 
 type localRows struct {
@@ -160,10 +161,14 @@ type localRows struct {
 }
 
 func (r *localRows) ReadSelectRows(visit func(promapi.SelectRow) error) error {
-	return r.readSelectRows(visit, false)
+	return r.readSelectRows(visit, false, false)
 }
 
-func (r *localRows) readSelectRows(visit func(promapi.SelectRow) error, rangeResult bool) error {
+func (r *localRows) ReadSelectFloatRows(visit func(promapi.SelectRow) error) error {
+	return r.readSelectRows(visit, false, true)
+}
+
+func (r *localRows) readSelectRows(visit func(promapi.SelectRow) error, rangeResult, localFloats bool) error {
 	rows := r.rows
 	r.rows = nil
 	for i, row := range rows {
@@ -185,6 +190,8 @@ func (r *localRows) readSelectRows(visit func(promapi.SelectRow) error, rangeRes
 		}
 		if rangeResult && len(row.Samples) != 0 {
 			out.RangeSamples = localRangeSamples(row.Samples)
+		} else if localFloats && len(row.Samples) != 0 && !slices.ContainsFunc(row.Samples, hasHistogram) {
+			out.LocalFloats = row.Samples
 		} else if len(row.Samples) > 0 {
 			out.Samples = make([]promapi.SelectSample, len(row.Samples))
 			for j, sample := range row.Samples {
@@ -207,6 +214,8 @@ func (r *localRows) readSelectRows(visit func(promapi.SelectRow) error, rangeRes
 	}
 	return nil
 }
+
+func hasHistogram(s prom.SelectSample) bool { return s.Histogram != nil }
 
 type localSourceChunks struct {
 	io.ReadCloser
