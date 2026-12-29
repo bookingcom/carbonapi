@@ -47,6 +47,7 @@ type Series struct {
 	LabelSet     labels.Labels
 	RangeSamples storage.Samples
 	LocalFloats  []prom.SelectSample
+	Encoded      storage.Series
 }
 
 func appendBytes(b []byte, n protowire.Number, p []byte) []byte {

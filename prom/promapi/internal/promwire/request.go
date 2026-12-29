@@ -18,6 +18,7 @@ type SelectRequest struct {
 	KeepSourceSeries   bool
 	SampleRemoteRead   bool
 	MimirQueryEngine   bool // HTTP engine profile for source sample accounting.
+	AcceptHistory      bool // In-process engine Select can consume history iterators.
 	AcceptXOR          bool
 	AcceptSourceChunks bool
 	MaxChunkBytes      int64 // HTTP header, applied to the original source chunks.
