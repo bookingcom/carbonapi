@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/bookingcom/carbonapi/prom/promapi/internal/promwire"
+	"github.com/go-graphite/go-carbon/prom"
 	"github.com/prometheus/common/model"
 	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
@@ -130,6 +131,8 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 		decoder := selectLabelDecoder{builder: labels.NewScratchBuilder(16)}
 		decodeLabels = decoder.decode
 	}
+	// Split validation and remote read inspect materialized samples.
+	localFloats := !q.remoteRead && q.splitBudget == nil && len(q.backends) == 1
 	var pushed, joinPeer bool
 	var original selectInputCounts
 	demandSampleLimit := math.MaxInt
@@ -140,7 +143,7 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 		visit := func(in promwire.Series, sourceSeries bool) error {
 			// Remote read has its own sample budget. Query evaluation accounts
 			// for samples in the selected engine, after the storage fetch.
-			n := len(in.Samples) + in.ChunkSamples
+			n := len(in.Samples) + len(in.LocalFloats) + in.ChunkSamples
 			if q.readSamplesLeft != nil && n > sampleLimit-count {
 				return promql.ErrTooManySamples("query execution")
 			}
@@ -173,13 +176,15 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 				if len(all[i].xorChunks) != 0 || len(in.XORChunks) != 0 {
 					return errors.New("duplicate series in select chunk stream")
 				}
-				all[i].samples = mergeSamples(all[i].samples, in.Samples)
+				current := all[i]
+				current.samples = mergeSamples(materializeFloats(current.samples, current.localFloats), materializeFloats(in.Samples, in.LocalFloats))
+				current.localFloats = nil
 			} else {
 				if limit := q.limits.MaxFetchedSeries; limit > 0 && len(all) >= limit {
 					return fetchedSeriesLimitError(limit)
 				}
 				positions[key] = len(all)
-				all = append(all, &series{labels: ls, samples: in.Samples, xorChunks: in.XORChunks})
+				all = append(all, &series{labels: ls, samples: in.Samples, xorChunks: in.XORChunks, localFloats: in.LocalFloats})
 			}
 			return nil
 		}
@@ -251,10 +256,11 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 				return q.selectSeries(ctx, hints, matchers, alignedStart, nil, proof)
 			}
 		case alignedStart == nil:
-			err = b.selectSeries(ctx, req, func(in promwire.Series) error { return visit(in, false) })
+			decode := selectQueryDecoder(req, func(in promwire.Series) error { return visit(in, false) }, localFloats)
+			err = b.readSelectWithCapabilities(ctx, selectPath, req, decode, selectRangeCapabilities, 0, nil)
 		default:
 			req.KeepSourceSeries = q.instant
-			err = b.selectWithDemand(ctx, req, *alignedStart, declinedRange, visit)
+			err = b.selectWithDemand(ctx, req, *alignedStart, declinedRange, visit, localFloats)
 		}
 		if err != nil {
 			var tooMany promql.ErrTooManySamples
@@ -336,6 +342,19 @@ func mergeSamples(a, b []promwire.Sample) []promwire.Sample {
 	return append(append(out, a...), b...)
 }
 
+// Duplicate labels use the existing timestamp merge. Owned float rows
+// normally arrive once per label set from the in-process reader.
+func materializeFloats(samples []promwire.Sample, floats []prom.SelectSample) []promwire.Sample {
+	if len(floats) == 0 {
+		return samples
+	}
+	out := make([]promwire.Sample, len(floats))
+	for i, sample := range floats {
+		out[i] = promwire.Sample{Timestamp: sample.Timestamp, Value: sample.Value}
+	}
+	return out
+}
+
 var errLabelQuery = errors.New("label queries are unavailable on the instant query backend")
 
 func (*querier) LabelNames(context.Context, *storage.LabelHints, ...*labels.Matcher) ([]string, annotations.Annotations, error) {
@@ -366,9 +385,10 @@ func (*seriesSet) Err() error                        { return nil }
 func (*seriesSet) Warnings() annotations.Annotations { return nil }
 
 type series struct {
-	labels    labels.Labels
-	samples   []promwire.Sample
-	xorChunks []byte
+	labels      labels.Labels
+	samples     []promwire.Sample
+	xorChunks   []byte
+	localFloats []prom.SelectSample
 }
 
 func (s *series) Labels() labels.Labels { return s.labels }
@@ -390,8 +410,16 @@ func (s *series) FloatOnly() bool {
 // OrderedFloats permits a forward-only range cursor over decoded float samples.
 // XOR chunks stay on the buffered path, which already handles chunk boundaries.
 func (s *series) OrderedFloats() bool {
-	if len(s.xorChunks) != 0 || len(s.samples) == 0 {
+	if len(s.xorChunks) != 0 || len(s.samples)+len(s.localFloats) == 0 {
 		return false
+	}
+	if len(s.localFloats) != 0 {
+		for i := 1; i < len(s.localFloats); i++ {
+			if s.localFloats[i].Timestamp <= s.localFloats[i-1].Timestamp {
+				return false
+			}
+		}
+		return true
 	}
 	for i, sample := range s.samples {
 		if sample.Histogram != nil || i > 0 && sample.Timestamp <= s.samples[i-1].Timestamp {
@@ -408,6 +436,14 @@ func (s *series) Iterator(reuse chunkenc.Iterator) chunkenc.Iterator {
 			it = &xorIterator{}
 		}
 		it.reset(s.xorChunks)
+		return it
+	}
+	if len(s.localFloats) != 0 {
+		it, ok := reuse.(*localFloatIterator)
+		if !ok {
+			it = &localFloatIterator{}
+		}
+		it.samples, it.index = s.localFloats, -1
 		return it
 	}
 	samples := selectSamples(s.samples)

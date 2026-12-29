@@ -61,3 +61,23 @@ func TestLocalSelectRowSharesRangeSamples(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalSelectRowSharesQueryFloats(t *testing.T) {
+	samples := []prom.SelectSample{
+		{Timestamp: 100, StartTimestamp: 1, Value: math.Copysign(0, -1)},
+		{Timestamp: 200, Value: math.Float64frombits(0x7ff0000000000002)},
+	}
+	rows := &localRows{
+		ReadCloser: http.NoBody,
+		ctx:        t.Context(),
+		rows:       []prom.SelectSeries{{Samples: samples}},
+	}
+	if err := rows.ReadSelectFloatRows(func(row promapi.SelectRow) error {
+		if len(row.LocalFloats) != len(samples) || &row.LocalFloats[0] != &samples[0] || len(row.Samples) != 0 {
+			t.Fatalf("expected the original float samples, got %+v", row)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
