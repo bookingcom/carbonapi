@@ -520,7 +520,7 @@ func TestTypedRangeChargesRawInput(t *testing.T) {
 			body := &testTypedRangeBody{ReadCloser: http.NoBody}
 			client := &http.Client{Transport: typedRangeTestTransport{body}}
 			b := newBackend(address, client, 0)
-			set, err := b.selectRange(t.Context(), req, 0, nil, tc.seriesLimit, tc.sampleLimit, func(promwire.Series) error {
+			set, err := b.selectRange(t.Context(), req, 0, nil, tc.seriesLimit, tc.sampleLimit, false, func(promwire.Series) error {
 				t.Fatal("typed range fell back to ordinary input")
 				return nil
 			})

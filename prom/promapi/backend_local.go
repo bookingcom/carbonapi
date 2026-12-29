@@ -64,6 +64,14 @@ func NewWithBackendTransport(address string, transport http.RoundTripper, tenant
 	})
 }
 
+func (b backend) supportsHistoryCounterRange(tenant string) bool {
+	if b.kind != "in_process" {
+		return false
+	}
+	local, ok := b.client.Transport.(interface{ SupportsInProcessHistoryCounterRange(string) bool })
+	return ok && local.SupportsInProcessHistoryCounterRange(tenant)
+}
+
 func rejectBackendRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 func (b backend) do(req *http.Request) (*http.Response, error) {

@@ -175,6 +175,9 @@ func openInProcessBackend(cfg readerConfig, app *carbon.App) (*promapi.API, func
 	}
 	storageURL := "http://" + app.Carbonserver.HTTPListener().Addr().String()
 	transport := localSelectTransport{selectRows: app.Carbonserver.SelectInProcess, wire: wire}
+	if history, ok := any(app.Carbonserver).(interface{ SupportsInProcessHistoryCounterRange(string) bool }); ok {
+		transport.historyCounterRange = history.SupportsInProcessHistoryCounterRange
+	}
 	opts := cfg.Prometheus
 	api, err := promapi.NewWithBackendTransport(storageURL, transport, opts.AllowedTenants, opts.SplitQueriesByInterval, opts.DiscoveryOptions, opts.QueryLimits, opts.FrontendOptions)
 	if err != nil {
