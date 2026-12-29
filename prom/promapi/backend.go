@@ -266,6 +266,9 @@ func (b backend) readSelectResponse(ctx context.Context, path string, req promwi
 	if req.MimirQueryEngine {
 		r.Header.Set("X-Prom-Select-Query-Engine", "mimir")
 	}
+	if b.kind == "in_process" && req.AcceptHistory {
+		r.Header.Set(prom.SelectSamplesHeader, prom.SelectHistoryChunksMode)
+	}
 	if req.AcceptSourceChunks {
 		r.Header.Set(prom.SelectChunksHeader, prom.SelectSourceChunksMode)
 	} else if req.AcceptXOR {

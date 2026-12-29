@@ -109,6 +109,11 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 	}
 	req.Matchers = wireMatchers(matchers)
 	req.MaxChunkBytes = q.limits.MaxFetchedChunkBytes
+	// This response can be consumed directly by one query evaluator. Reads
+	// that merge backends, account remote-read samples or produce a pushdown
+	// proof still need their existing decoded representation.
+	req.AcceptHistory = q.mimirQueryEngine && len(q.backends) == 1 && !q.remoteRead &&
+		q.readSamplesLeft == nil && q.splitBudget == nil && demand == nil && proof == nil
 	if q.readXOR && len(q.backends) > 1 {
 		source, err := q.selectShardedStream(ctx, req)
 		if err != nil {
@@ -148,7 +153,7 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 				return promql.ErrTooManySamples("query execution")
 			}
 			count += n
-			if n == 0 && !pushed && !q.remoteRead && !sourceSeries {
+			if n == 0 && in.Encoded == nil && !pushed && !q.remoteRead && !sourceSeries {
 				return nil
 			}
 			ls, err := selectRowLabels(in, decodeLabels)
@@ -177,6 +182,9 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 					return errors.New("duplicate series in select chunk stream")
 				}
 				current := all[i]
+				if current.encoded != nil || in.Encoded != nil {
+					return errors.New("duplicate series in encoded history Select")
+				}
 				current.samples = mergeSamples(materializeFloats(current.samples, current.localFloats), materializeFloats(in.Samples, in.LocalFloats))
 				current.localFloats = nil
 			} else {
@@ -184,7 +192,7 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 					return fetchedSeriesLimitError(limit)
 				}
 				positions[key] = len(all)
-				all = append(all, &series{labels: ls, samples: in.Samples, xorChunks: in.XORChunks, localFloats: in.LocalFloats})
+				all = append(all, &series{labels: ls, samples: in.Samples, xorChunks: in.XORChunks, localFloats: in.LocalFloats, encoded: in.Encoded})
 			}
 			return nil
 		}
@@ -389,6 +397,7 @@ type series struct {
 	samples     []promwire.Sample
 	xorChunks   []byte
 	localFloats []prom.SelectSample
+	encoded     storage.Series
 }
 
 func (s *series) Labels() labels.Labels { return s.labels }
@@ -399,6 +408,10 @@ func (*series) ConcurrentIterators() bool { return true }
 // FloatOnly reports whether the range evaluator can use a float accumulator.
 // The chunk encoding accepted here carries floats only.
 func (s *series) FloatOnly() bool {
+	if s.encoded != nil {
+		floats, ok := s.encoded.(interface{ FloatOnly() bool })
+		return ok && floats.FloatOnly()
+	}
 	for _, sample := range s.samples {
 		if sample.Histogram != nil {
 			return false
@@ -407,9 +420,12 @@ func (s *series) FloatOnly() bool {
 	return true
 }
 
-// OrderedFloats permits a forward-only range cursor over decoded float samples.
+// OrderedFloats permits a forward-only range cursor over ordered float samples.
 // XOR chunks stay on the buffered path, which already handles chunk boundaries.
 func (s *series) OrderedFloats() bool {
+	if s.encoded != nil {
+		return s.FloatOnly()
+	}
 	if len(s.xorChunks) != 0 || len(s.samples)+len(s.localFloats) == 0 {
 		return false
 	}
@@ -429,7 +445,20 @@ func (s *series) OrderedFloats() bool {
 	return true
 }
 
+// Ordinary CarbonAPI Select has always omitted the TSDB start timestamp.
+type historyIterator struct{ chunkenc.Iterator }
+
+func (*historyIterator) AtST() int64 { return 0 }
+
 func (s *series) Iterator(reuse chunkenc.Iterator) chunkenc.Iterator {
+	if s.encoded != nil {
+		it, ok := reuse.(*historyIterator)
+		if !ok {
+			it = &historyIterator{}
+		}
+		it.Iterator = s.encoded.Iterator(it.Iterator)
+		return it
+	}
 	if len(s.xorChunks) != 0 {
 		it, ok := reuse.(*xorIterator)
 		if !ok {

@@ -180,6 +180,7 @@ func (r *localRows) readSelectRows(visit func(promapi.SelectRow) error, rangeRes
 			LabelSet:   row.Labels,
 			RangeOrder: row.RangeOrder,
 			XORChunks:  row.XORChunks,
+			Encoded:    row.Encoded,
 		}
 		if len(row.XORChunks) != 0 {
 			count, err := promapi.SelectChunkSamples(row.XORChunks)
