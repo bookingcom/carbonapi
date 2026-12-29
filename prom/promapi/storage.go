@@ -109,11 +109,12 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 	}
 	req.Matchers = wireMatchers(matchers)
 	req.MaxChunkBytes = q.limits.MaxFetchedChunkBytes
-	// This response can be consumed directly by one query evaluator. Reads
-	// that merge backends, account remote-read samples or produce a pushdown
-	// proof still need their existing decoded representation.
+	// A grouped history offer can carry the ordinary iterator on decline.
+	// Treat that raw input as unproven for sibling offers, since its exact
+	// sample count is known only while the strict evaluator reads it.
+	historyCounterRange := demand != nil && demand.historyCounterRange
 	req.AcceptHistory = q.mimirQueryEngine && len(q.backends) == 1 && !q.remoteRead &&
-		q.readSamplesLeft == nil && q.splitBudget == nil && demand == nil && proof == nil
+		q.readSamplesLeft == nil && q.splitBudget == nil && (historyCounterRange || demand == nil && proof == nil)
 	if q.readXOR && len(q.backends) > 1 {
 		source, err := q.selectShardedStream(ctx, req)
 		if err != nil {
@@ -201,7 +202,7 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 			rangeDemand := demand
 			demand = nil
 			capability := rangeCapability(rangeDemand.aggregate.Op)
-			if b.selectCapabilities()&capability != 0 {
+			if rangeDemand.historyCounterRange || b.selectCapabilities()&capability != 0 {
 				ordinary := req
 				var required selectCapabilities
 				if alignedStart != nil {
@@ -210,7 +211,7 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 				if offer, ok := rangeDemand.rangeRequest(ordinary, hints); ok {
 					key := b.rangeRateInfoKey(offer.Range.Function, matchers)
 					offer.Range.RateInfo = key != nil
-					set, err := b.selectRange(ctx, offer, required, key, q.limits.MaxFetchedSeries, demandSampleLimit, func(row promwire.Series) error {
+					set, err := b.selectRange(ctx, offer, required, key, q.limits.MaxFetchedSeries, demandSampleLimit, localFloats, func(row promwire.Series) error {
 						return visit(row, required&selectSourceSeries != 0)
 					})
 					if err == nil {
@@ -226,6 +227,9 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 						return storage.ErrSeriesSet(ctx.Err())
 					}
 					if errors.Is(err, errSelectDemandLimit) {
+						if req.AcceptHistory {
+							proof = nil
+						}
 						return q.selectSeries(ctx, hints, matchers, alignedStart, nil, proof)
 					}
 					declinedRange = capability
@@ -313,7 +317,7 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 			*proof = selectInputCounts{series: len(all), samples: original.samples, proven: original.samples >= count, changed: true}
 		default:
 			*proof = selectInputCounts{series: len(all), samples: count, proven: !slices.ContainsFunc(all, func(row *series) bool {
-				return !row.FloatOnly()
+				return row.encoded != nil || !row.FloatOnly()
 			})}
 		}
 	}

@@ -23,10 +23,11 @@ const (
 )
 
 type selectDemand struct {
-	aggregate promwire.SelectAggregate
-	join      *joinKeyDemand
-	peer      bool
-	rangeFunc string
+	aggregate           promwire.SelectAggregate
+	join                *joinKeyDemand
+	peer                bool
+	historyCounterRange bool
+	rangeFunc           string
 }
 
 // PrepareSelectDemand plans optional Selects before the evaluator loads its
@@ -60,9 +61,10 @@ func (q *querier) PrepareSelectDemand(stmt *parser.EvalStmt, sampleLimit int, st
 		q.demands = planJoinKeys(unwrapDemandParens(stmt.Expr), grid.Start, grid.End, grid.Step, sampleLimit)
 	}
 	rangeCaps := q.backends[0].selectCapabilities() & selectRangeCapabilities
+	historyCounterRange := q.backends[0].supportsHistoryCounterRange(q.tenant)
 	parser.Inspect(stmt.Expr, func(n parser.Node, path []parser.Node) error {
-		if call, ok := n.(*parser.Call); rangeCaps != 0 && ok {
-			q.prepareRangeDemand(call, path, grid, rangeCaps)
+		if call, ok := n.(*parser.Call); (rangeCaps != 0 || historyCounterRange) && ok {
+			q.prepareRangeDemand(call, path, grid, rangeCaps, historyCounterRange)
 		}
 		agg, ok := n.(*parser.AggregateExpr)
 		if !ok || agg.Param != nil {

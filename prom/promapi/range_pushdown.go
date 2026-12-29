@@ -43,7 +43,7 @@ func rangeDemandFunction(name string) bool {
 
 // Only grouped ranges and range operands of a vector join offer evaluation.
 // Keep the existing join-key demand and the read order of deferred set operators.
-func (q *querier) prepareRangeDemand(call *parser.Call, path []parser.Node, grid promwire.SelectAggregate, caps selectCapabilities) {
+func (q *querier) prepareRangeDemand(call *parser.Call, path []parser.Node, grid promwire.SelectAggregate, caps selectCapabilities, historyCounterRange bool) {
 	if !rangeDemandFunction(call.Func.Name) {
 		return
 	}
@@ -77,8 +77,10 @@ func (q *querier) prepareRangeDemand(call *parser.Call, path []parser.Node, grid
 			spec.Op, spec.Grouping, spec.Without = op, slices.Clone(agg.Grouping), agg.Without
 		}
 	}
-	if (spec.Op != promwire.AggregateNone || joined) && caps&rangeCapability(spec.Op) != 0 {
-		q.addDemand(selector, &selectDemand{aggregate: spec, rangeFunc: call.Func.Name})
+	historyCounter := historyCounterRange && spec.Op == promwire.AggregateSum &&
+		(call.Func.Name == "rate" || call.Func.Name == "increase")
+	if historyCounter || (spec.Op != promwire.AggregateNone || joined) && caps&rangeCapability(spec.Op) != 0 {
+		q.addDemand(selector, &selectDemand{aggregate: spec, rangeFunc: call.Func.Name, historyCounterRange: historyCounter})
 	}
 }
 
@@ -180,7 +182,7 @@ func (s *rangeResultSeries) RangeGroupConstantGrid() (start, step int64, value f
 var errInvalidRangeResult = errors.New("invalid Select range result")
 
 // A nil set and nil error means the ordinary response was consumed by visit.
-func (b backend) selectRange(ctx context.Context, req promwire.SelectRequest, required selectCapabilities, key *[ed25519.PublicKeySize]byte, seriesLimit, sampleLimit int, visit func(promwire.Series) error) (*pushedRangeSet, error) {
+func (b backend) selectRange(ctx context.Context, req promwire.SelectRequest, required selectCapabilities, key *[ed25519.PublicKeySize]byte, seriesLimit, sampleLimit int, localFloats bool, visit func(promwire.Series) error) (*pushedRangeSet, error) {
 	set := &pushedRangeSet{grouped: req.Aggregate.Op != promwire.AggregateNone}
 	var declined bool
 	var info *signedRangeRateInfo
@@ -217,7 +219,7 @@ func (b backend) selectRange(ctx context.Context, req promwire.SelectRequest, re
 	var it chunkenc.Iterator
 	read := func(body io.Reader) error {
 		if declined {
-			return selectDecoder(req, visit)(body)
+			return selectQueryDecoder(req, visit, localFloats)(body)
 		}
 		var counts selectInputCounts
 		local, typed := body.(SelectRangeRows)

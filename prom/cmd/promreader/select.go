@@ -16,8 +16,13 @@ import (
 )
 
 type localSelectTransport struct {
-	selectRows func(http.ResponseWriter, *http.Request) (*prom.SelectResponse, *prom.LimitError)
-	wire       http.RoundTripper
+	selectRows          func(http.ResponseWriter, *http.Request) (*prom.SelectResponse, *prom.LimitError)
+	wire                http.RoundTripper
+	historyCounterRange func(string) bool
+}
+
+func (t localSelectTransport) SupportsInProcessHistoryCounterRange(tenant string) bool {
+	return t.historyCounterRange != nil && t.historyCounterRange(tenant)
 }
 
 func (t localSelectTransport) RoundTrip(req *http.Request) (*http.Response, error) {

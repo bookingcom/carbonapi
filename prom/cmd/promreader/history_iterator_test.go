@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -26,12 +27,17 @@ func TestHistoryIteratorReachesStrictEngine(t *testing.T) {
 	key := labels.FromStrings("__name__", "up", "job", "archive")
 	samples := []prom.SelectSample{{Timestamp: 1000, Value: 13}, {Timestamp: 2000, Value: 17}, {Timestamp: 3000, Value: 19}}
 	var iterators atomic.Int32
-	run := func(path, query string, encoded bool) *httptest.ResponseRecorder {
+	run := func(t *testing.T, path, query string, encoded bool) *httptest.ResponseRecorder {
 		t.Helper()
+		grouped := strings.HasPrefix(query, "sum(")
 		transport := localSelectTransport{
+			historyCounterRange: func(tenant string) bool { return tenant == "example" },
 			selectRows: func(w http.ResponseWriter, r *http.Request) (*prom.SelectResponse, *prom.LimitError) {
 				if r.Header.Get(prom.SelectSamplesHeader) != prom.SelectHistoryChunksMode {
 					t.Error("strict engine did not offer history iterators")
+				}
+				if grouped && r.Header.Get(prom.SelectAggregateHeader) != prom.SelectRangePushdownMode {
+					t.Error("strict engine did not offer grouped range before the decline")
 				}
 				w.Header().Set("Content-Type", "application/x-carbon-prometheus-protobuf")
 				row := prom.SelectSeries{Labels: key, Samples: samples}
@@ -64,10 +70,10 @@ func TestHistoryIteratorReachesStrictEngine(t *testing.T) {
 		return w
 	}
 	for _, path := range []string{"query", "query_range"} {
-		for _, query := range []string{"up", "rate(up[2s])"} {
+		for _, query := range []string{"up", "rate(up[2s])", "sum(rate(up[2s]))"} {
 			t.Run(path+"/"+query, func(t *testing.T) {
 				before := iterators.Load()
-				want, got := run(path, query, false), run(path, query, true)
+				want, got := run(t, path, query, false), run(t, path, query, true)
 				if want.Code != http.StatusOK || got.Code != want.Code || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) {
 					t.Fatalf("owned floats %d %s, encoded %d %s", want.Code, want.Body, got.Code, got.Body)
 				}
