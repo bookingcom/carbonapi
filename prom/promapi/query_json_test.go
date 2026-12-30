@@ -8,11 +8,14 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/bookingcom/carbonapi/prom/promapi/internal/promwire"
 	jsoniter "github.com/json-iterator/go"
 	"github.com/prometheus/prometheus/model/histogram"
 	"github.com/prometheus/prometheus/model/labels"
@@ -262,4 +265,50 @@ func appendLegacyPoint(b []byte, at int64, value float64, shortest, frontend boo
 	b = append(b, ',', '"')
 	b = append(b, strconv.FormatFloat(value, format, -1, 64)...)
 	return append(b, '"', ']')
+}
+
+func TestInstantSampleJSONFloatNotation(t *testing.T) {
+	samples := []struct {
+		name           string
+		value          float64
+		fixed, compact string
+	}{
+		{"small", 3.750000000000016e-8, "0.00000003750000000000016", "3.750000000000016e-08"},
+		{"negative_small", -2.125e-7, "-0.0000002125", "-2.125e-07"},
+		{"small_boundary", 1e-6, "0.000001", "0.000001"},
+		{"large_boundary", 1e21, "1000000000000000000000", "1e+21"},
+		{"negative_large", -1.25e23, "-125000000000000000000000", "-1.25e+23"},
+		{"negative_zero", math.Copysign(0, -1), "0", "-0"},
+	}
+	data := make([]engineFixtureSeries, 0, len(samples))
+	for _, sample := range samples {
+		data = append(data, engineFixtureSeries{
+			metric: "demo_" + sample.name,
+			points: []promwire.Sample{{Timestamp: 11000, Value: sample.value}},
+		})
+	}
+	mux := http.NewServeMux()
+	engineRouteAPI(t, data, 24*time.Hour, "strict").RegisterQueries(mux, "")
+	for _, sample := range samples {
+		t.Run(sample.name, func(t *testing.T) {
+			metric := "demo_" + sample.name
+			prefix := `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"` + metric + `"},"value":[`
+			const suffix = `"]}]}}`
+			checkInstantQueryJSON(t, mux, "/prometheus", metric, "11.230", prefix+`11.23,"`+sample.fixed+suffix)
+			checkInstantQueryJSON(t, mux, "", metric, "11.230", prefix+`11.230,"`+sample.compact+suffix)
+		})
+	}
+}
+
+func checkInstantQueryJSON(t *testing.T, handler http.Handler, prefix, query, at, want string) {
+	t.Helper()
+	form := url.Values{"query": {query}, "time": {at}}
+	request := httptest.NewRequest(http.MethodPost, prefix+"/api/v1/query", strings.NewReader(form.Encode()))
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set(TenantHeader, "demo")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || response.Body.String() != want {
+		t.Fatalf("%s query %q: got HTTP %d %s, want HTTP 200 %s", prefix, query, response.Code, response.Body, want)
+	}
 }

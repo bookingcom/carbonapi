@@ -63,6 +63,8 @@ func TestInstantQueryMatchesPrometheus(t *testing.T) {
 		switch {
 		case bytes.Equal(body, vectorRequest), bytes.Equal(body, matrixRequest):
 			_, _ = w.Write(response)
+		case bytes.Contains(body, []byte("demo_delayed")):
+			<-r.Context().Done()
 		case bytes.Contains(body, []byte("nonexistent_metric")):
 			_, _ = w.Write([]byte{0x08, 0x01})
 		default:
@@ -114,8 +116,8 @@ func TestInstantQueryMatchesPrometheus(t *testing.T) {
 			}
 		})
 	}
-	if calls.Load() != 8 { // four sample-reading fixtures per transport.
-		t.Fatalf("got %d select requests, want 8", calls.Load())
+	if calls.Load() != 10 { // Four successful selects and one canceled select per transport.
+		t.Fatalf("got %d select requests, want 10", calls.Load())
 	}
 }
 
