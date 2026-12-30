@@ -180,7 +180,20 @@ type API struct {
 	// prefix when at least one of its metric patterns equals the prefix
 	// or begins with `<prefix>.`. Empty entries and entries containing
 	// glob characters are ignored.
-	RequestsPerPrefixList []string `yaml:"requestsPerPrefixList"`
+	RequestsPerPrefixList []string   `yaml:"requestsPerPrefixList"`
+	CORS                  CORSConfig `yaml:"cors"`
+}
+
+// CORSConfig configures the HTTP CORS middleware.
+type CORSConfig struct {
+	AllowedHeaders   []string `yaml:"allowedHeaders"`
+	AllowedMethods   []string `yaml:"allowedMethods"`
+	AllowedOrigins   []string `yaml:"allowedOrigins"`
+	ExposedHeaders   []string `yaml:"exposedHeaders"`
+	MaxAge           int      `yaml:"maxAge"`
+	OptionStatusCode int      `yaml:"optionStatusCode"`
+	IgnoreOptions    bool     `yaml:"ignoreOptions"`
+	AllowCredentials bool     `yaml:"allowCredentials"`
 }
 
 // CacheConfig configs the cache

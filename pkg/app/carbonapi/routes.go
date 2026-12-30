@@ -5,6 +5,7 @@ import (
 	"net/http/pprof"
 	"strings"
 
+	"github.com/bookingcom/carbonapi/pkg/cfg"
 	"github.com/bookingcom/carbonapi/pkg/handlerlog"
 	"go.uber.org/zap"
 
@@ -38,7 +39,7 @@ func initHandlers(app *App, lg *zap.Logger) http.Handler {
 	r := mux.NewRouter()
 
 	r.Use(util.CompressHandler)
-	r.Use(handlers.CORS())
+	r.Use(handlers.CORS(corsOptions(app.config.CORS)...))
 	r.Use(handlers.ProxyHeaders)
 	r.Use(util.UUIDHandler)
 	r.Use(muxtrace.Middleware("carbonapi"))
@@ -56,6 +57,35 @@ func initHandlers(app *App, lg *zap.Logger) http.Handler {
 	r.NotFoundHandler = handlerlog.WithLogger(app.usageHandler, lg)
 
 	return removeTrailingSlash(r)
+}
+
+func corsOptions(c cfg.CORSConfig) []handlers.CORSOption {
+	var opts []handlers.CORSOption
+	if len(c.AllowedHeaders) > 0 {
+		opts = append(opts, handlers.AllowedHeaders(c.AllowedHeaders))
+	}
+	if len(c.AllowedMethods) > 0 {
+		opts = append(opts, handlers.AllowedMethods(c.AllowedMethods))
+	}
+	if len(c.AllowedOrigins) > 0 {
+		opts = append(opts, handlers.AllowedOrigins(c.AllowedOrigins))
+	}
+	if len(c.ExposedHeaders) > 0 {
+		opts = append(opts, handlers.ExposedHeaders(c.ExposedHeaders))
+	}
+	if c.MaxAge > 0 {
+		opts = append(opts, handlers.MaxAge(c.MaxAge))
+	}
+	if c.OptionStatusCode > 0 {
+		opts = append(opts, handlers.OptionStatusCode(c.OptionStatusCode))
+	}
+	if c.IgnoreOptions {
+		opts = append(opts, handlers.IgnoreOptions())
+	}
+	if c.AllowCredentials {
+		opts = append(opts, handlers.AllowCredentials())
+	}
+	return opts
 }
 
 func removeTrailingSlash(next http.Handler) http.Handler {
