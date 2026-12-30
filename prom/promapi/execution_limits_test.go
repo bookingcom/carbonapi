@@ -2,40 +2,74 @@ package promapi
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/prometheus/prometheus/promql/parser"
+	"github.com/prometheus/prometheus/storage"
 )
 
+// Record the actual evaluator ceiling via its storage planning callback.
+// A small query can check the wiring without allocating at the default cap.
+type sampleLimitRecorder struct {
+	storage.MockQuerier
+	limit int
+}
+
+func (q *sampleLimitRecorder) PrepareSelectDemand(_ *parser.EvalStmt, maxSamples int, _ bool) bool {
+	q.limit = maxSamples
+	return false
+}
+
+func (*sampleLimitRecorder) FinishSelectDemand() {}
+
+func (*sampleLimitRecorder) SelectDemandParsed(context.Context, *storage.SelectHints, *parser.VectorSelector) storage.SeriesSet {
+	return storage.EmptySeriesSet()
+}
+
 func TestExplicitZeroDisablesEvaluatorSampleLimit(t *testing.T) {
-	if testing.Short() {
-		t.Skip("evaluates a subquery with more than 50 million samples")
-	}
-	const expression = "count_over_time(vector(1)[50000001ms:1ms])"
-	const accepted = `{"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[60000,"50000001"]}]}}`
+	const expression = "count_over_time(vector(1)[9ms:1ms])"
+	const accepted = `{"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[11,"9"]}]}}`
 	const rejected = `{"status":"error","errorType":"execution","error":"query processing would load too many samples into memory in query execution"}`
 	for _, tc := range []struct {
-		name   string
-		limits QueryLimits
-		code   int
-		want   string
+		name      string
+		limits    QueryLimits
+		wantLimit int
+		code      int
+		want      string
 	}{
-		{"explicit zero", QueryLimits{DisableSampleLimit: true}, http.StatusOK, accepted},
-		{"explicit 50 million", QueryLimits{MaxSamples: maxSamples}, http.StatusUnprocessableEntity, rejected},
+		{"default", QueryLimits{}, 50_000_000, http.StatusOK, accepted},
+		{"explicit zero", QueryLimits{DisableSampleLimit: true}, math.MaxInt, http.StatusOK, accepted},
+		{"explicit cap", QueryLimits{MaxSamples: 8}, 8, http.StatusUnprocessableEntity, rejected},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			api, err := NewWithFrontendOptions(nil, []string{"demo"}, nil, 0, DiscoveryOptions{}, tc.limits, FrontendOptions{Engine: "parallel"})
 			if err != nil {
 				t.Fatal(err)
 			}
+			probe := new(sampleLimitRecorder)
+			query, err := api.engine.NewInstantQuery(t.Context(), &storage.MockQueryable{MockQuerier: probe}, nil, "vector(1)", time.Unix(11, 0))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer query.Close()
+			if err := query.Exec(t.Context()).Err; err != nil {
+				t.Fatal(err)
+			}
+			if probe.limit != tc.wantLimit {
+				t.Fatalf("evaluator cap = %d, want %d", probe.limit, tc.wantLimit)
+			}
 			mux := http.NewServeMux()
 			api.RegisterQueries(mux, "")
-			got := engineRouteRequest{"/prometheus", "query", url.Values{"query": {expression}, "time": {"60000"}}}.serve(mux)
+			got := strictFixtureRequest("/prometheus", "query", expression).serve(mux)
 			if got.Code != tc.code || got.Body.String() != tc.want {
 				t.Fatalf("got %d %s, want %d %s", got.Code, got.Body, tc.code, tc.want)
 			}

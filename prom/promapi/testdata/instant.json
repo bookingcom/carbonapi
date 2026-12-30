@@ -104,9 +104,9 @@
     "name": "timeout during evaluation",
     "method": "GET",
     "params": {
-      "query": "sum_over_time(vector(1)[1h:1ms])",
+      "query": "demo_delayed",
       "time": "1000.120",
-      "timeout": "40ms"
+      "timeout": "125ms"
     },
     "status": 503,
     "body": "{\"status\":\"error\",\"errorType\":\"timeout\",\"error\":\"query timed out in query execution\"}"
