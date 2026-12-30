@@ -172,7 +172,7 @@ func (a *API) read(w http.ResponseWriter, r *http.Request, frontend bool) {
 		return
 	}
 	defer release()
-	remaining := a.limits.defaults().MaxSamples
+	remaining := a.limits.sampleLimit()
 	if a.engineMode == "strict" {
 		// The strict evaluator does not use the Prometheus engine sample cap.
 		// Keep the default Remote Read safety budget independent of that flag.

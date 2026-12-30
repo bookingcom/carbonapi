@@ -141,7 +141,7 @@ func newWithBackends(tenants []string, splitInterval time.Duration, discovery Di
 		RangeParallelism:         parallelism,
 		StrictCompatibility:      frontend.Engine == "strict",
 		Parser:                   p,
-		MaxSamples:               limits.MaxSamples,
+		MaxSamples:               limits.evaluationSampleLimit(),
 		Timeout:                  limits.Timeout,
 		LookbackDelta:            defaultLookback,
 		NoStepSubqueryIntervalFn: func(int64) int64 { return time.Minute.Milliseconds() },

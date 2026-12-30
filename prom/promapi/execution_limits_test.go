@@ -12,6 +12,37 @@ import (
 	"time"
 )
 
+func TestExplicitZeroDisablesEvaluatorSampleLimit(t *testing.T) {
+	if testing.Short() {
+		t.Skip("evaluates a subquery with more than 50 million samples")
+	}
+	const expression = "count_over_time(vector(1)[50000001ms:1ms])"
+	const accepted = `{"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[60000,"50000001"]}]}}`
+	const rejected = `{"status":"error","errorType":"execution","error":"query processing would load too many samples into memory in query execution"}`
+	for _, tc := range []struct {
+		name   string
+		limits QueryLimits
+		code   int
+		want   string
+	}{
+		{"explicit zero", QueryLimits{DisableSampleLimit: true}, http.StatusOK, accepted},
+		{"explicit 50 million", QueryLimits{MaxSamples: maxSamples}, http.StatusUnprocessableEntity, rejected},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api, err := NewWithFrontendOptions(nil, []string{"demo"}, nil, 0, DiscoveryOptions{}, tc.limits, FrontendOptions{Engine: "parallel"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mux := http.NewServeMux()
+			api.RegisterQueries(mux, "")
+			got := engineRouteRequest{"/prometheus", "query", url.Values{"query": {expression}, "time": {"60000"}}}.serve(mux)
+			if got.Code != tc.code || got.Body.String() != tc.want {
+				t.Fatalf("got %d %s, want %d %s", got.Code, got.Body, tc.code, tc.want)
+			}
+		})
+	}
+}
+
 func TestEngineSampleLimitUsesSelectedEvaluator(t *testing.T) {
 	const accepted = `{"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[11,"3333333333333334.5"]}]}}`
 	const rejected = `{"status":"error","errorType":"execution","error":"query processing would load too many samples into memory in query execution"}`

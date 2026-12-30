@@ -126,6 +126,41 @@ func TestReaderParseCacheConfig(t *testing.T) {
 	}
 }
 
+func TestReaderSampleLimitConfig(t *testing.T) {
+	dir := t.TempDir()
+	const config = "listen: '127.0.0.1:0'\nprometheus:\n  allowed_tenants: [example.team]\n"
+	for _, tc := range []struct {
+		name, value string
+		limit       int
+		unlimited   bool
+		invalid     bool
+	}{
+		{name: "omitted"},
+		{name: "null", value: "null"},
+		{name: "zero", value: "0", unlimited: true},
+		{name: "explicit cap", value: "50000000", limit: 50_000_000},
+		{name: "negative", value: "-1", invalid: true},
+		{name: "fraction", value: "0.5", invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			yaml := config
+			if tc.value != "" {
+				yaml += "  max_samples_per_query: " + tc.value + "\n"
+			}
+			cfg, err := loadConfig(writeConfig(t, dir, "reader.yaml", yaml))
+			if tc.invalid {
+				if err == nil {
+					t.Fatal("invalid sample limit was accepted")
+				}
+				return
+			}
+			if err != nil || cfg.Prometheus.MaxSamples != tc.limit || cfg.Prometheus.DisableSampleLimit != tc.unlimited {
+				t.Fatalf("sample limits = %+v, %v", cfg.Prometheus.QueryLimits, err)
+			}
+		})
+	}
+}
+
 func TestSealedBackendConfig(t *testing.T) {
 	dir := t.TempDir()
 	local := fmt.Sprintf("prom-parts-path = %q", fixtureRoot(t))

@@ -26,6 +26,17 @@ type backendGroupConfig struct {
 	promapi.HTTPSBackendOptions `mapstructure:",squash"`
 }
 
+type sampleLimit int
+
+func (l *sampleLimit) UnmarshalMapstructure(value any) error {
+	n, ok := value.(int)
+	if !ok {
+		return errors.New("max_samples_per_query must be an integer")
+	}
+	*l = sampleLimit(n)
+	return nil
+}
+
 type readerConfig struct {
 	Listen          string
 	Prefix          string
@@ -36,6 +47,7 @@ type readerConfig struct {
 	Prometheus      struct {
 		AllowedTenants           []string      `mapstructure:"allowed_tenants"`
 		SplitQueriesByInterval   time.Duration `mapstructure:"split_queries_by_interval"`
+		SampleLimit              *sampleLimit  `mapstructure:"max_samples_per_query"`
 		promapi.DiscoveryOptions `mapstructure:",squash"`
 		promapi.QueryLimits      `mapstructure:",squash"`
 		promapi.FrontendOptions  `mapstructure:",squash"`
@@ -104,6 +116,10 @@ func loadConfig(filename string) (readerConfig, error) {
 		return cfg, errors.New("prefix must be a clean absolute path without a trailing slash")
 	}
 	p := &cfg.Prometheus
+	if p.SampleLimit != nil {
+		p.MaxSamples = int(*p.SampleLimit)
+		p.DisableSampleLimit = p.MaxSamples == 0
+	}
 	if p.Engine == "strict" && slices.Contains(metadata.Unset, "Prometheus.parse_cache") {
 		p.ParseCache = promapi.ParseCacheOptions{MaxEntries: 1024, MaxBytes: 8 << 20}
 	}

@@ -68,7 +68,7 @@ func (a *API) evalRangeExtent(ctx context.Context, q queryable, query promql.Que
 	}
 	resultsCacheStats().Add("misses", 1)
 	reads := &cacheReadCollector{through: cutoff.UnixMilli(), mode: "1"}
-	if q.limits.MaxFetchedSeries > 0 || q.limits.MaxSamples != math.MaxInt {
+	if q.limits.MaxFetchedSeries > 0 || q.limits.evaluationSampleLimit() != math.MaxInt {
 		reads.mode = "2"
 	}
 	before := 0

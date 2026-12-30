@@ -37,7 +37,7 @@ func TestParallelRangeMatchesSerial(t *testing.T) {
 		RangeParallelism:         4,
 		RangeParallelMinSteps:    2,
 		RangeParallelMinSamples:  1,
-		MaxSamples:               parallel.limits.MaxSamples,
+		MaxSamples:               parallel.limits.evaluationSampleLimit(),
 		Timeout:                  parallel.limits.Timeout,
 		LookbackDelta:            defaultLookback,
 		NoStepSubqueryIntervalFn: func(int64) int64 { return time.Minute.Milliseconds() },

@@ -3,6 +3,7 @@ package promapi
 import (
 	"context"
 	"errors"
+	"math"
 	"sort"
 	"time"
 
@@ -87,7 +88,8 @@ func (b *rangeSplitBudget) use(samples int) bool {
 }
 
 // splitRange returns nil when the original query must be evaluated whole.
-func (a *API) splitRange(ctx context.Context, q queryable, opts promql.QueryOpts, expression string, stmt *parser.EvalStmt, frontend, cache bool) *promql.Result {
+func (a *API) splitRange(ctx context.Context, q queryable, opts promql.QueryOpts, expression string, query promql.Query, frontend, cache bool) *promql.Result {
+	stmt := query.Statement().(*parser.EvalStmt)
 	if a.splitInterval == 0 || stmt.Start.Nanosecond()%int(time.Millisecond) != 0 || stmt.End.Nanosecond()%int(time.Millisecond) != 0 {
 		return nil
 	}
@@ -99,9 +101,13 @@ func (a *API) splitRange(ctx context.Context, q queryable, opts promql.QueryOpts
 	if len(splits) < 2 {
 		return nil
 	}
-	// The sum of raw inputs (including repeated lookback samples) and
-	// output points bounds both whole-query limits for the admitted shapes.
-	q.splitBudget = &rangeSplitBudget{remaining: a.limits.MaxSamples, rateMetric: metric}
+	// Bound whole-query sample use by charging raw inputs and output points.
+	// Strict evaluation uses an estimated memory budget instead.
+	sampleLimit := a.limits.evaluationSampleLimit()
+	if usesStrictCompatibility(query) {
+		sampleLimit = math.MaxInt
+	}
+	q.splitBudget = &rangeSplitBudget{remaining: sampleLimit, rateMetric: metric}
 	byMetric := make(map[string]promql.Series)
 	for _, part := range splits {
 		query, err := a.engine.NewRangeQuery(ctx, q, opts, expression, time.UnixMilli(part.start), time.UnixMilli(part.end), stmt.Interval)

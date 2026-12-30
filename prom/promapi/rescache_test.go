@@ -343,7 +343,9 @@ func TestResultsCacheHitDebitsSplitBudget(t *testing.T) {
 	store := &cacheTestStore{t: t, version: "epoch/0/layout~0/0"}
 	// The first split consumes most of this budget in raw samples. The
 	// next split must force the same fallback to a whole evaluation on a hit.
-	_, h := testResultsCacheAPI(t, 4*time.Second, QueryLimits{MaxSamples: 100}, cacheTestOptions(), store.transport)
+	options := cacheTestOptions()
+	options.Engine = "prometheus"
+	_, h := testResultsCacheAPI(t, 4*time.Second, QueryLimits{MaxSamples: 100}, options, store.transport)
 	get := func() *httptest.ResponseRecorder {
 		return schedulingRequest(t.Context(), h, "alpha", cacheRangePath, "", "")
 	}
