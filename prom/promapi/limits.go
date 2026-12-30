@@ -13,12 +13,15 @@ import (
 	"github.com/prometheus/prometheus/promql/parser"
 )
 
-// QueryLimits sets ceilings for Prometheus requests. Zero uses the existing
-// engine defaults for timeout and samples and disables the other ceilings.
+// QueryLimits sets ceilings for Prometheus requests. Zero uses the defaults
+// for timeout and samples and disables the other ceilings.
 type QueryLimits struct {
-	MaxExpressionBytes                    int           `mapstructure:"max_query_expression_size_bytes"`
-	Timeout                               time.Duration `mapstructure:"query_timeout"`
-	MaxSamples                            int           `mapstructure:"max_samples_per_query"`
+	MaxExpressionBytes int           `mapstructure:"max_query_expression_size_bytes"`
+	Timeout            time.Duration `mapstructure:"query_timeout"`
+	MaxSamples         int           `mapstructure:"-"`
+	// DisableSampleLimit removes the evaluator ceiling and leaves Remote Read's
+	// sample budget at its default. The reader sets it for an explicit YAML zero.
+	DisableSampleLimit                    bool          `mapstructure:"-"`
 	MaxEstimatedMemoryConsumptionPerQuery int64         `mapstructure:"max_estimated_memory_consumption_per_query"`
 	MaxFetchedChunkBytes                  int64         `mapstructure:"max_fetched_chunk_bytes_per_query"`
 	MaxFetchedSeries                      int           `mapstructure:"max_fetched_series_per_query"`
@@ -33,6 +36,9 @@ func (l QueryLimits) Validate() error {
 		l.MaxFetchedChunkBytes < 0 ||
 		l.MaxLength < 0 || l.MaxTotalLength < 0 || l.MaxPartialLength < 0 || l.MaxEstimatedMemoryConsumptionPerQuery < 0 {
 		return errors.New("Prometheus query limits must be non-negative")
+	}
+	if l.DisableSampleLimit && l.MaxSamples != 0 {
+		return errors.New("disabling the Prometheus evaluator sample limit requires a zero max_samples_per_query")
 	}
 	return nil
 }
@@ -50,10 +56,21 @@ func (l QueryLimits) defaults() QueryLimits {
 	if l.Timeout == 0 {
 		l.Timeout = maxQueryTime
 	}
-	if l.MaxSamples == 0 {
-		l.MaxSamples = maxSamples
-	}
 	return l
+}
+
+func (l QueryLimits) sampleLimit() int {
+	if l.MaxSamples == 0 {
+		return maxSamples
+	}
+	return l.MaxSamples
+}
+
+func (l QueryLimits) evaluationSampleLimit() int {
+	if l.DisableSampleLimit {
+		return math.MaxInt
+	}
+	return l.sampleLimit()
 }
 
 const backendQueryTimeout = "per-tenant limit exceeded: query_timeout (limit: request deadline)"

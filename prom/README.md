@@ -289,6 +289,13 @@ estimated memory budget. Each evaluation gets its own tree. To override
 the budget, set both `prometheus.parse_cache.max_entries` and
 `prometheus.parse_cache.max_bytes`. Set both to zero to disable reuse.
 
+Set `prometheus.max_samples_per_query` to zero to disable the evaluator
+sample ceiling. Omit it for a ceiling of 50 million samples, or set a
+positive integer to choose a ceiling. This setting applies to Prometheus
+evaluation, including fallback from `engine: strict`. Strict evaluation
+uses `prometheus.max_estimated_memory_consumption_per_query` in bytes
+instead. Its default of zero disables the estimated memory ceiling.
+
 Sample Select, range pushdown and XOR chunk reads can return rows directly to
 the query engine. The frontend receives the evaluated grid, contributor runs
 and source counts from the sealed listener before applying its query limits.

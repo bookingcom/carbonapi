@@ -4,6 +4,10 @@ prometheus:
   allowed_tenants: [example.team]
   engine: strict
   query_timeout: 400s
-  max_samples_per_query: 9223372036854775807
+  # Zero disables the evaluator sample ceiling, including on fallback.
+  # Omit this setting to keep the 50 million sample ceiling on fallback.
+  max_samples_per_query: 0
+  # Zero disables the estimated memory ceiling for strict evaluation.
+  max_estimated_memory_consumption_per_query: 0
   max_fetched_series_per_query: 200000
   split_queries_by_interval: 0s

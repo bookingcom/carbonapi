@@ -45,8 +45,13 @@ func responseAnnotations(a annotations.Annotations, expression string, frontend,
 	return warnings, infos
 }
 
+func usesStrictCompatibility(query promql.Query) bool {
+	q, ok := query.(interface{ UsesStrictCompatibility() bool })
+	return ok && q.UsesStrictCompatibility()
+}
+
 func strictAnnotationExpr(query promql.Query) parser.Expr {
-	if q, ok := query.(interface{ UsesStrictCompatibility() bool }); ok && q.UsesStrictCompatibility() {
+	if usesStrictCompatibility(query) {
 		return query.Statement().(*parser.EvalStmt).Expr
 	}
 	return nil

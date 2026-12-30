@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -130,6 +131,47 @@ func TestRangeSplitFallback(t *testing.T) {
 			}
 			if windows := fixture.takeWindows(); len(wantWindows) != 1 || !reflect.DeepEqual(windows, wantWindows) {
 				t.Fatalf("fallback windows %v, whole %v", windows, wantWindows)
+			}
+		})
+	}
+}
+
+func TestRangeSplitUsesEvaluatorSampleLimit(t *testing.T) {
+	fixture := newRangeFixture(t, "demo_requests_total", 0)
+	params := map[string]string{"query": "demo_requests_total", "start": "8", "end": "24", "step": "2"}
+	for _, tc := range []struct {
+		name, engine string
+		limits       QueryLimits
+		status       int
+		split        bool
+	}{
+		{"strict", "strict", QueryLimits{MaxSamples: 1}, http.StatusOK, true},
+		{"explicit zero", "parallel", QueryLimits{DisableSampleLimit: true}, http.StatusOK, true},
+		{"explicit cap", "parallel", QueryLimits{MaxSamples: 1}, http.StatusUnprocessableEntity, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			urls := []string{fixture.address}
+			newAPI := func(interval time.Duration) *API {
+				t.Helper()
+				api, err := NewWithFrontendOptions(urls, []string{"demo"}, backendGroups(http.DefaultClient, urls...), interval,
+					DiscoveryOptions{}, tc.limits, FrontendOptions{Engine: tc.engine})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return api
+			}
+			want := rangeRequest(newAPI(0), http.MethodGet, params, "demo")
+			whole := fixture.takeWindows()
+			if len(whole) != 1 {
+				t.Fatalf("whole query fetched %v", whole)
+			}
+			got := rangeRequest(newAPI(10*time.Second), http.MethodGet, params, "demo")
+			if got.Code != tc.status || got.Code != want.Code || got.Body.String() != want.Body.String() {
+				t.Fatalf("split %d %s, whole %d %s, expected status %d", got.Code, got.Body, want.Code, want.Body, tc.status)
+			}
+			windows := fixture.takeWindows()
+			if len(windows) == 0 || slices.Contains(windows, whole[0]) == tc.split {
+				t.Fatalf("fetch windows %v, completed split: %t", windows, tc.split)
 			}
 		})
 	}

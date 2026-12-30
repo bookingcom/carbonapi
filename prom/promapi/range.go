@@ -79,7 +79,7 @@ func (a *API) evaluateRange(w http.ResponseWriter, r *http.Request, q queryable,
 	cache := len(q.sources) == 0 && q.lookbackCutoff == 0 && a.resultsCache != nil && a.limits.MaxEstimatedMemoryConsumptionPerQuery == 0 && a.limits.MaxFetchedChunkBytes == 0 &&
 		format != queryUnsupported && limit == 0 && (frontend || r.Form.Get("timeout") == "") &&
 		!queryCacheDisabled(r) && cacheableRangeExpression(stmt.Expr)
-	result := a.splitRange(ctx, q, opts, expression, stmt, frontend, cache)
+	result := a.splitRange(ctx, q, opts, expression, query, frontend, cache)
 	split := result != nil
 	if !split {
 		result = a.evalRangeExtent(ctx, q, query, expression, cache, frontend)
