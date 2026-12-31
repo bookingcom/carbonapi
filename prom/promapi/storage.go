@@ -272,10 +272,9 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 			err = b.readSelectWithCapabilities(ctx, selectPath, req, decode, selectRangeCapabilities, 0, nil)
 		default:
 			req.KeepSourceSeries = q.instant
-			// Only the ordinary strict HTTP read can use XOR here. Split
-			// validation needs materialized samples, and local history has
-			// its own representation.
-			req.AcceptXOR = q.mimirQueryEngine && localFloats && b.kind == "http" && declinedRange == 0
+			// A declined range offer restores the original bounds. The
+			// ordinary strict HTTP read can still negotiate XOR.
+			req.AcceptXOR = q.mimirQueryEngine && localFloats && b.kind == "http"
 			err = b.selectWithDemand(ctx, req, *alignedStart, declinedRange, visit, localFloats)
 		}
 		if err != nil {

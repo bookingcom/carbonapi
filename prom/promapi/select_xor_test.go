@@ -1,6 +1,7 @@
 package promapi
 
 import (
+	"bytes"
 	"compress/gzip"
 	"encoding/binary"
 	"math"
@@ -8,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/bookingcom/carbonapi/prom/promapi/internal/promwire"
@@ -72,6 +74,123 @@ func TestStrictSelectNegotiatesXORWithinResponseLimit(t *testing.T) {
 	const oversize = `{"status":"error","errorType":"internal","error":"expanding series: HTTPS backend response exceeds the byte limit"}`
 	if got := run(limit, false); got.Code != http.StatusInternalServerError || got.Body.String() != oversize {
 		t.Fatalf("declined XOR returned HTTP %d %s, want HTTP 500 %s", got.Code, got.Body, oversize)
+	}
+}
+
+func TestStrictSelectOfferRetriesWithXOR(t *testing.T) {
+	const metric = "demo_counters"
+	points := make([]promwire.Sample, 64)
+	for i := range points {
+		points[i] = promwire.Sample{Timestamp: int64(i+1) * 1000, Value: float64(i)}
+	}
+	raw := []engineFixtureSeries{{metric: metric, points: points}}
+	scalar := encodeFilteredEngineFixture(raw, rangeSplit{0, 64000}, func(engineFixtureSeries) bool { return true })
+	label := fixtureBytes(fixtureBytes(nil, 1, []byte("__name__")), 2, []byte(metric))
+	frame := fixtureBytes(fixtureBytes(nil, 1, label), 6, testXORChunks(t, points, 64))
+	xor := append(fixtureBytes([]byte{8, 5}, 2, frame), 32, 1)
+	if len(xor) >= len(scalar) {
+		t.Fatal("fixture requires XOR to fit a smaller byte limit than scalar")
+	}
+
+	for _, tc := range []struct {
+		name, demand          string
+		guard, instant, mixed bool
+	}{
+		{name: "declined range", demand: selectRangeMode},
+		{name: "scalar range hits guard", demand: selectRangeMode, guard: true},
+		{name: "declined instant range", demand: selectRangeMode, instant: true},
+		{name: "old peer ignores XOR", demand: selectRangeMode, mixed: true},
+		{name: "old peer ignores source XOR", demand: selectRangeMode, instant: true, mixed: true},
+		{name: "scalar aggregate hits guard", demand: "2", guard: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			expr := "sum(last_over_time(" + metric + "[64s]))"
+			if tc.demand == "2" {
+				expr = "sum(" + metric + ")"
+			}
+			query := engineRouteRequest{endpoint: "query_range", params: url.Values{
+				"query": {expr}, "start": {"1"}, "end": {"64"}, "step": {"1"},
+			}}
+			if tc.instant {
+				query = engineRouteRequest{endpoint: "query", params: url.Values{"query": {expr}, "time": {"64"}}}
+			}
+			run := func(retry bool) *httptest.ResponseRecorder {
+				t.Helper()
+				var calls atomic.Int32
+				srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					call := calls.Add(1)
+					mode := r.Header.Get(selectAggregateHeader)
+					chunks := r.Header.Get("X-Prom-Select-Chunks")
+					meta := r.Header.Get("X-Prom-Select-Metadata")
+					w.Header().Set("Content-Type", promwire.ContentType)
+					if retry && call == 1 {
+						if mode != tc.demand || chunks != "" {
+							t.Errorf("initial Select: mode %q, chunks %q, want %q and no chunks", mode, chunks, tc.demand)
+						}
+						// No enhanced echo. With no source-series capability the
+						// range request can be declined before consuming rows.
+						w.Header().Set("Content-Encoding", "gzip")
+						writer := gzip.NewWriter(w)
+						_, _ = writer.Write(scalar)
+						if err := writer.Close(); err != nil {
+							t.Error(err)
+						}
+						return
+					}
+					body := scalar
+					if retry {
+						wantChunks, wantMeta := "xor", ""
+						if tc.instant {
+							wantChunks, wantMeta = selectXORSourceSeriesMode, "chunks"
+						}
+						if mode != "" || chunks != wantChunks || meta != wantMeta {
+							t.Errorf("ordinary retry headers: aggregate %q, chunks %q, metadata %q, want %q and %q",
+								mode, chunks, meta, wantChunks, wantMeta)
+						}
+						if !tc.mixed {
+							body = xor
+							if tc.instant {
+								w.Header().Set("X-Prom-Select-Chunks", selectXORSourceSeriesMode)
+								w.Header().Set(selectCapabilitiesHeader, "source-series")
+							}
+						}
+					}
+					_, _ = w.Write(body)
+				}))
+				defer srv.Close()
+				limit := int64(len(scalar))
+				if tc.guard && retry {
+					limit = int64(len(xor))
+				}
+				api := newHTTPSFixtureAPI(t, srv, HTTPSBackendOptions{MaxResponseBytes: limit}, 0, FrontendOptions{Engine: "strict"})
+				if retry && tc.demand == selectRangeMode {
+					caps := selectRangeGroups
+					if !tc.guard {
+						caps |= selectSourceSeries
+					}
+					api.backends[0].capabilities.Store(uint32(caps))
+				}
+				mux := http.NewServeMux()
+				api.RegisterQueries(mux, "")
+				result := query.serve(mux)
+				wantCalls := int32(1)
+				if retry {
+					wantCalls++
+				}
+				if got := calls.Load(); got != wantCalls {
+					t.Errorf("got %d Select calls, want %d", got, wantCalls)
+				}
+				return result
+			}
+			want := run(false)
+			if want.Code != http.StatusOK || !strings.Contains(want.Body.String(), "63") {
+				t.Fatalf("scalar reply: HTTP %d %s", want.Code, want.Body)
+			}
+			got := run(true)
+			if got.Code != want.Code || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) {
+				t.Fatalf("retry reply: HTTP %d %s, want HTTP %d %s", got.Code, got.Body, want.Code, want.Body)
+			}
+		})
 	}
 }
 
