@@ -174,6 +174,8 @@ func (b backend) applySelectCapabilities(legacy promwire.SelectRequest, alignedS
 
 func (b backend) selectWithDemand(ctx context.Context, legacy promwire.SelectRequest, alignedStart int64, declinedRange selectCapabilities, visit func(promwire.Series, bool) error, localFloats bool) error {
 	read := func(req promwire.SelectRequest, required selectCapabilities) error {
+		// XOR responses do not preserve sample-less source series.
+		req.AcceptXOR = req.AcceptXOR && !req.KeepSourceSeries
 		var keepSourceSeries bool
 		decode := selectQueryDecoder(req, func(series promwire.Series) error {
 			return visit(series, keepSourceSeries)
