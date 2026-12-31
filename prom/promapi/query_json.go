@@ -326,16 +326,19 @@ func appendMillis(b []byte, at int64) []byte {
 }
 
 func (a *API) writeQueryResult(w http.ResponseWriter, result *promql.Result, expression string, limit int, format queryFormat, frontend, checkSize bool, annotationExpr parser.Expr) {
+	a.writeQueryResultWithPositions(w, result, expression, limit, format, frontend, checkSize, annotationExpr, nil)
+}
+
+func (a *API) writeQueryResultWithPositions(w http.ResponseWriter, result *promql.Result, expression string, limit int, format queryFormat, frontend, checkSize bool, annotationExpr parser.Expr, positions map[string]string) {
 	if result.Err != nil {
 		a.writeEvaluationError(w, result.Err)
 		return
 	}
 	if format == queryUnsupported {
-		writeError(w, http.StatusNotAcceptable, "not_acceptable", errors.New("none of the content types in the Accept header are supported"))
+		writeQueryValue(w, nil, nil, nil, format, frontend)
 		return
 	}
-	var positions map[string]string
-	if annotationExpr != nil && len(result.Warnings) != 0 {
+	if positions == nil && annotationExpr != nil && len(result.Warnings) != 0 {
 		positions = commonExpressionPositions(annotationExpr, expression)
 	}
 	// The cap applies before a frontend merges splits or truncates output.
@@ -350,6 +353,14 @@ func (a *API) writeQueryResult(w http.ResponseWriter, result *promql.Result, exp
 	value, truncated := limitQueryResult(result.Value, limit)
 	if !checkSize || truncated {
 		warnings, infos = responseAnnotations(result.Warnings, expression, frontend, truncated, positions)
+	}
+	writeQueryValue(w, value, warnings, infos, format, frontend)
+}
+
+func writeQueryValue(w http.ResponseWriter, value parser.Value, warnings, infos []string, format queryFormat, frontend bool) {
+	if format == queryUnsupported {
+		writeError(w, http.StatusNotAcceptable, "not_acceptable", errors.New("none of the content types in the Accept header are supported"))
+		return
 	}
 	if format == queryProtobuf {
 		w.Header().Set("Content-Type", mimirQueryProtobuf)

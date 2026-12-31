@@ -58,6 +58,12 @@ func (a *API) evaluateRange(w http.ResponseWriter, r *http.Request, q queryable,
 			start = cutoff
 		}
 	}
+	strictSplit := frontend && a.engineMode == "strict" && a.splitInterval > 0
+	var parts []rangeSplit
+	if strictSplit {
+		start, end = time.UnixMilli(start.UnixMilli()), time.UnixMilli(end.UnixMilli())
+		parts = frontendRangeSplits(start.UnixMilli(), end.UnixMilli(), step.Milliseconds(), a.splitInterval.Milliseconds())
+	}
 	query, err := a.engine.NewRangeQuery(ctx, q, opts, expression, start, end, step)
 	if err != nil {
 		writeInvalidParam(w, "query", a.rangeExpressionError(expression, err))
@@ -79,7 +85,26 @@ func (a *API) evaluateRange(w http.ResponseWriter, r *http.Request, q queryable,
 	cache := len(q.sources) == 0 && q.lookbackCutoff == 0 && a.resultsCache != nil && a.limits.MaxEstimatedMemoryConsumptionPerQuery == 0 && a.limits.MaxFetchedChunkBytes == 0 &&
 		format != queryUnsupported && limit == 0 && (frontend || r.Form.Get("timeout") == "") &&
 		!queryCacheDisabled(r) && cacheableRangeExpression(stmt.Expr)
-	result := a.splitRange(ctx, q, opts, expression, query, frontend, cache)
+	var result *promql.Result
+	if strictSplit {
+		if len(parts) > 1 || parts[0].end != end.UnixMilli() {
+			anchored, err := a.anchorFrontendRange(expression, start.UnixMilli(), end.UnixMilli())
+			if err != nil {
+				writeInvalidParam(w, "query", err)
+				return
+			}
+			matrix, warnings, infos, err := a.evalFrontendSplits(ctx, q, opts, anchored, step, parts, cache)
+			if err != nil {
+				a.writeEvaluationError(w, err)
+				return
+			}
+			value, _ := limitQueryResult(matrix, limit)
+			writeQueryValue(w, value, warnings, infos, format, frontend)
+			return
+		}
+	} else {
+		result = a.splitRange(ctx, q, opts, expression, query, frontend, cache)
+	}
 	split := result != nil
 	if !split {
 		result = a.evalRangeExtent(ctx, q, query, expression, cache, frontend)
@@ -90,7 +115,13 @@ func (a *API) evaluateRange(w http.ResponseWriter, r *http.Request, q queryable,
 			sortFrontendMatrix(matrix)
 		}
 	}
-	a.writeQueryResult(w, result, expression, limit, format, frontend, frontend && !split, strictAnnotationExpr(query))
+	var positions map[string]string
+	if strictSplit && result.Err == nil && len(result.Warnings) != 0 && format != queryUnsupported {
+		// With the original bounds, the engine already resolves relative @
+		// correctly. Keep its cached query text and translate annotation positions.
+		positions = a.anchoredRangePositions(expression, start.UnixMilli(), end.UnixMilli())
+	}
+	a.writeQueryResultWithPositions(w, result, expression, limit, format, frontend, frontend && !split, strictAnnotationExpr(query), positions)
 }
 
 func sortFrontendMatrix(matrix promql.Matrix) {

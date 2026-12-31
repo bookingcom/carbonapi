@@ -139,6 +139,7 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 	}
 	// Split validation and remote read inspect materialized samples.
 	localFloats := !q.remoteRead && q.splitBudget == nil && len(q.backends) == 1
+	req.BoundResponse = q.mimirQueryEngine && localFloats && !q.instant && req.MaxChunkBytes == 0 && q.backends[0].kind == "http"
 	var pushed, joinPeer bool
 	var original selectInputCounts
 	demandSampleLimit := math.MaxInt
@@ -146,6 +147,7 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 		demandSampleLimit = int(q.demandBudget.limit)
 	}
 	for _, b := range q.backends {
+		var part int
 		visit := func(in promwire.Series, sourceSeries bool) error {
 			// Remote read has its own sample budget. Query evaluation accounts
 			// for samples in the selected engine, after the storage fetch.
@@ -179,10 +181,14 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 			}
 			key := string(ls.Bytes(nil))
 			if i, ok := positions[key]; ok {
-				if len(all[i].xorChunks) != 0 || len(in.XORChunks) != 0 {
+				current := all[i]
+				if part != 0 && part != current.part {
+					current.part = part
+					return current.appendSelectPart(in)
+				}
+				if len(current.xorChunks) != 0 || len(in.XORChunks) != 0 {
 					return errors.New("duplicate series in select chunk stream")
 				}
-				current := all[i]
 				if current.encoded != nil || in.Encoded != nil {
 					return errors.New("duplicate series in encoded history Select")
 				}
@@ -193,7 +199,7 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 					return fetchedSeriesLimitError(limit)
 				}
 				positions[key] = len(all)
-				all = append(all, &series{labels: ls, samples: in.Samples, xorChunks: in.XORChunks, localFloats: in.LocalFloats, encoded: in.Encoded})
+				all = append(all, &series{labels: ls, samples: in.Samples, xorChunks: in.XORChunks, localFloats: in.LocalFloats, encoded: in.Encoded, part: part})
 			}
 			return nil
 		}
@@ -236,7 +242,7 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 					if errors.Is(err, errInvalidRangeRateInfo) {
 						declinedRange = selectRangeRateInfo
 					}
-					if !errors.Is(err, errSelectCapabilityDeclined) {
+					if !errors.Is(err, errSelectCapabilityDeclined) && !errors.Is(err, errSelectDecodedBudget) {
 						b.capabilities.And(^uint32(declinedRange))
 					}
 					// Discard any ordinary rows decoded before a bad frame.
@@ -272,7 +278,16 @@ func (q *querier) selectSeries(ctx context.Context, hints *storage.SelectHints, 
 			err = b.readSelectWithCapabilities(ctx, selectPath, req, decode, selectRangeCapabilities, 0, nil)
 		default:
 			req.KeepSourceSeries = q.instant
-			err = b.selectWithDemand(ctx, req, *alignedStart, declinedRange, visit, localFloats)
+			// A declined range offer restores the original bounds. The
+			// ordinary strict HTTP read can still negotiate XOR.
+			req.AcceptXOR = q.mimirQueryEngine && localFloats && b.kind == "http"
+			err = b.selectWithDemand(ctx, req, *alignedStart, declinedRange, func(row promwire.Series, keepSourceSeries bool, partition int) error {
+				part = partition
+				return visit(row, keepSourceSeries)
+			}, localFloats)
+		}
+		if errors.Is(err, errSelectDecodedBudget) {
+			err = errBackendOversize
 		}
 		if err != nil {
 			var tooMany promql.ErrTooManySamples
@@ -402,6 +417,41 @@ type series struct {
 	xorChunks   []byte
 	localFloats []prom.SelectSample
 	encoded     storage.Series
+	part        int
+}
+
+// Raw Select partitions are disjoint and ordered by time. Preserve compressed
+// bytes when both parts can use XOR, including across chunk boundaries.
+func (s *series) appendSelectPart(in promwire.Series) error {
+	if len(s.samples)+len(in.Samples) == 0 {
+		s.xorChunks = append(s.xorChunks, in.XORChunks...)
+		return nil
+	}
+	if len(s.xorChunks) != 0 {
+		var err error
+		s.samples, err = appendSelectXOR(nil, s.xorChunks)
+		if err != nil {
+			return err
+		}
+		s.xorChunks = nil
+	}
+	s.samples = append(s.samples, in.Samples...)
+	if len(in.XORChunks) == 0 {
+		return nil
+	}
+	var err error
+	s.samples, err = appendSelectXOR(s.samples, in.XORChunks)
+	return err
+}
+
+func appendSelectXOR(out []promwire.Sample, data []byte) ([]promwire.Sample, error) {
+	var iter xorIterator
+	iter.reset(data)
+	for iter.Next() != chunkenc.ValNone {
+		timestamp, value := iter.At()
+		out = append(out, promwire.Sample{Timestamp: timestamp, Value: value})
+	}
+	return out, iter.Err()
 }
 
 func (s *series) Labels() labels.Labels { return s.labels }
