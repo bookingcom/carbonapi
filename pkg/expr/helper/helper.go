@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -218,8 +219,10 @@ func SummarizeValues(f string, values []float64, absent []bool) (float64, bool, 
 
 	switch f {
 	case "sum", "total":
-		for _, av := range values {
-			rv += av
+		for i, av := range values {
+			if !absent[i] {
+				rv += av
+			}
 		}
 	case "avg", "average":
 		total := 0
@@ -255,7 +258,39 @@ func SummarizeValues(f string, values []float64, absent []bool) (float64, bool, 
 				}
 			}
 		}
-	case "last":
+	case "range", "rangeOf":
+		present := presentValues(values, absent)
+		if len(present) == 0 {
+			return 0, true, nil
+		}
+		rv = slices.Max(present) - slices.Min(present)
+	case "diff":
+		present := presentValues(values, absent)
+		if len(present) == 0 {
+			return 0, true, nil
+		}
+		rv = present[0]
+		for _, av := range present[1:] {
+			rv -= av
+		}
+	case "multiply":
+		// Unlike the other functions, Graphite returns no value if any point is missing.
+		if slices.Contains(absent, true) {
+			return 0, true, nil
+		}
+		rv = 1
+		for _, av := range values {
+			rv *= av
+		}
+	case "avg_zero":
+		// Missing points count as zeros.
+		for i, av := range values {
+			if !absent[i] {
+				rv += av
+			}
+		}
+		rv /= float64(len(values))
+	case "last", "current":
 		for i := len(values) - 1; i >= 0; i-- {
 			if !absent[i] {
 				rv = values[i]
