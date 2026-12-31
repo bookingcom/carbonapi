@@ -1,6 +1,7 @@
 package promapi
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -169,7 +170,12 @@ func TestStrictFrontendRangeFetchBudget(t *testing.T) {
 				// The backend transport retries the refusal within the same extent.
 				wantWindows = append(wantWindows, wantWindows[1])
 			}
-			if windows := store.take(); !slices.Equal(windows["split_budget"], wantWindows) {
+			windows := store.take()["split_budget"]
+			if tc.wantStatus != 200 && len(windows) == len(wantWindows)-1 {
+				// A later refusal may cancel the first extent before its Select.
+				wantWindows = wantWindows[1:]
+			}
+			if !slices.Equal(windows, wantWindows) {
 				t.Fatalf("Select windows %v, want %v", windows, wantWindows)
 			}
 		})
@@ -234,6 +240,11 @@ func (s *strictSplitStore) take() map[string][]rangeSplit {
 	defer s.mu.Unlock()
 	windows := s.windows
 	s.windows = nil
+	for _, parts := range windows {
+		slices.SortFunc(parts, func(a, b rangeSplit) int {
+			return cmp.Or(cmp.Compare(a.start, b.start), cmp.Compare(a.end, b.end))
+		})
+	}
 	return windows
 }
 

@@ -14,6 +14,7 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql"
 	"github.com/prometheus/prometheus/promql/parser"
+	"golang.org/x/sync/errgroup"
 )
 
 type rangeSplit struct{ start, end int64 }
@@ -130,43 +131,86 @@ func (a *API) anchoredRangePositions(expression string, start, end int64) map[st
 	return positions
 }
 
+type frontendExtent struct {
+	query           promql.Query
+	matrix          promql.Matrix
+	warnings, infos []string
+}
+
 func (a *API) evalFrontendSplits(ctx context.Context, q queryable, opts promql.QueryOpts, expression string, step time.Duration, parts []rangeSplit, cache bool) (promql.Matrix, []string, []string, error) {
+	extents := make([]frontendExtent, len(parts))
+	defer func() {
+		for _, extent := range extents {
+			if extent.query != nil {
+				extent.query.Close()
+			}
+		}
+	}()
+
+	group, extentCtx := errgroup.WithContext(ctx)
+	// Match the reference frontend's default extent concurrency.
+	group.SetLimit(14)
+	for i, part := range parts {
+		if extentCtx.Err() != nil {
+			break
+		}
+		group.Go(func() error {
+			if err := extentCtx.Err(); err != nil {
+				return err
+			}
+			extent, err := a.evalFrontendExtent(extentCtx, q, opts, expression, step, part, cache)
+			extents[i] = extent
+			return err
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return nil, nil, nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, nil, nil, err
+	}
+
 	byMetric := make(map[string]promql.Series)
 	warnings, infos := make(map[string]struct{}), make(map[string]struct{})
-	for _, part := range parts {
-		// A fresh query and its storage querier own this extent's evaluation
-		// and fetch limits. The engine includes selector lookback in Select hints.
-		query, err := a.engine.NewRangeQuery(ctx, q, opts, expression, time.UnixMilli(part.start), time.UnixMilli(part.end), step)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		result := a.evalRangeExtent(ctx, q, query, expression, cache, true)
-		if result.Err != nil {
-			query.Close()
-			return nil, nil, nil, result.Err
-		}
-		var positions map[string]string
-		if expr := strictAnnotationExpr(query); expr != nil && len(result.Warnings) != 0 {
-			positions = commonExpressionPositions(expr, expression)
-		}
-		partWarnings, partInfos := responseAnnotations(result.Warnings, expression, true, false, positions)
-		matrix := result.Value.(promql.Matrix)
-		if size := queryResponseSize(matrix, partWarnings, partInfos); size >= maxResponseSize {
-			query.Close()
-			return nil, nil, nil, &responseSizeError{size}
-		}
-		for _, warning := range partWarnings {
+	for i, extent := range extents {
+		for _, warning := range extent.warnings {
 			warnings[warning] = struct{}{}
 		}
-		for _, info := range partInfos {
+		for _, info := range extent.infos {
 			infos[info] = struct{}{}
 		}
-		spliceRange(byMetric, matrix)
-		query.Close()
+		spliceRange(byMetric, extent.matrix)
+		extent.query.Close()
+		extents[i] = frontendExtent{}
 	}
 	out := slices.Collect(maps.Values(byMetric))
 	sortFrontendMatrix(out)
 	return out, slices.Sorted(maps.Keys(warnings)), slices.Sorted(maps.Keys(infos)), nil
+}
+
+func (a *API) evalFrontendExtent(ctx context.Context, q queryable, opts promql.QueryOpts, expression string, step time.Duration, part rangeSplit, cache bool) (frontendExtent, error) {
+	// Each query owns its storage querier and fetch limits. The engine includes
+	// selector lookback in Select hints.
+	query, err := a.engine.NewRangeQuery(ctx, q, opts, expression, time.UnixMilli(part.start), time.UnixMilli(part.end), step)
+	if err != nil {
+		return frontendExtent{}, err
+	}
+	result := a.evalRangeExtent(ctx, q, query, expression, cache, true)
+	if result.Err != nil {
+		query.Close()
+		return frontendExtent{}, result.Err
+	}
+	var positions map[string]string
+	if expr := strictAnnotationExpr(query); expr != nil && len(result.Warnings) != 0 {
+		positions = commonExpressionPositions(expr, expression)
+	}
+	warnings, infos := responseAnnotations(result.Warnings, expression, true, false, positions)
+	matrix := result.Value.(promql.Matrix)
+	if size := queryResponseSize(matrix, warnings, infos); size >= maxResponseSize {
+		query.Close()
+		return frontendExtent{}, &responseSizeError{size}
+	}
+	return frontendExtent{query: query, matrix: matrix, warnings: warnings, infos: infos}, nil
 }
 
 // splitSelector admits only a bare selector and rate over a range selector

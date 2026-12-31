@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -33,6 +34,7 @@ type cacheTestStore struct {
 	validateStatus int
 	selectStatus   int
 	block          bool
+	mu             sync.Mutex
 	selects        []cacheTestSelect
 	validations    [][]cacheRead
 }
@@ -59,7 +61,9 @@ func (s *cacheTestStore) transport(r *http.Request) (*http.Response, error) {
 		if r.Header.Get("Content-Type") != "application/json" || len(reads) == 0 || len(reads) > cacheReadLimit {
 			s.t.Errorf("bad validation request: %s %v", r.Header, reads)
 		}
+		s.mu.Lock()
 		s.validations = append(s.validations, reads)
+		s.mu.Unlock()
 		if s.block {
 			<-r.Context().Done()
 			return nil, r.Context().Err()
@@ -87,7 +91,9 @@ func (s *cacheTestStore) transport(r *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 		mode := r.Header.Get(cacheReadHeader)
+		s.mu.Lock()
 		s.selects = append(s.selects, cacheTestSelect{mode: mode, tenant: tenant, window: window, body: raw})
+		s.mu.Unlock()
 		if s.selectStatus != 0 {
 			return &http.Response{StatusCode: s.selectStatus, Body: http.NoBody}, nil
 		}
