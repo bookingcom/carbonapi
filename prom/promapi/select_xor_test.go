@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -95,6 +96,7 @@ func TestStrictSelectOfferRetriesWithXOR(t *testing.T) {
 	for _, tc := range []struct {
 		name, demand          string
 		guard, instant, mixed bool
+		prepared              bool
 	}{
 		{name: "declined range", demand: selectRangeMode},
 		{name: "scalar range hits guard", demand: selectRangeMode, guard: true},
@@ -102,6 +104,8 @@ func TestStrictSelectOfferRetriesWithXOR(t *testing.T) {
 		{name: "old peer ignores XOR", demand: selectRangeMode, mixed: true},
 		{name: "old peer ignores source XOR", demand: selectRangeMode, instant: true, mixed: true},
 		{name: "scalar aggregate hits guard", demand: "2", guard: true},
+		{name: "prepared range refuses before decode", demand: selectRangeMode, guard: true, prepared: true},
+		{name: "prepared aggregate refuses before decode", demand: "2", guard: true, prepared: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			expr := "sum(last_over_time(" + metric + "[64s]))"
@@ -127,8 +131,12 @@ func TestStrictSelectOfferRetriesWithXOR(t *testing.T) {
 						if mode != tc.demand || chunks != "" {
 							t.Errorf("initial Select: mode %q, chunks %q, want %q and no chunks", mode, chunks, tc.demand)
 						}
-						// No enhanced echo. With no source-series capability the
-						// range request can be declined before consuming rows.
+						// A legacy decline can reach the streaming limit. A
+						// prepared decline must be rejected before any read.
+						if tc.prepared {
+							w.Header().Set(selectDecodedBytesHeader, strconv.Itoa(len(scalar)))
+							w.Header().Set(testUnreadSelectHeader, "1")
+						}
 						w.Header().Set("Content-Encoding", "gzip")
 						writer := gzip.NewWriter(w)
 						_, _ = writer.Write(scalar)
@@ -163,6 +171,9 @@ func TestStrictSelectOfferRetriesWithXOR(t *testing.T) {
 					limit = int64(len(xor))
 				}
 				api := newHTTPSFixtureAPI(t, srv, HTTPSBackendOptions{MaxResponseBytes: limit}, 0, FrontendOptions{Engine: "strict"})
+				if tc.prepared {
+					rejectSelectBodyReads(t, api)
+				}
 				if retry && tc.demand == selectRangeMode {
 					caps := selectRangeGroups
 					if !tc.guard {

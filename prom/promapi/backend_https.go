@@ -178,11 +178,31 @@ func (t *httpsBackendTransport) RoundTrip(req *http.Request) (*http.Response, er
 		resp.Body.Close()
 		return nil, errBackendRedirect
 	case resp.ContentLength > t.maxBytes:
-		resp.Body.Close()
-		return nil, errBackendOversize
+		// Prepared Select callers can inspect the snapshot and reject a
+		// known oversized body before decoding, including identity replies.
+		if prepared, _ := req.Context().Value(preparedSelectKey{}).(bool); !prepared ||
+			resp.StatusCode != http.StatusOK || preparedSelectSize(resp.Header) <= t.maxBytes {
+			resp.Body.Close()
+			return nil, errBackendOversize
+		}
 	}
 	resp.Body = &boundedBackendBody{ReadCloser: resp.Body, ctx: req.Context(), remaining: t.maxBytes}
 	return resp, nil
+}
+
+// Only a single valid size from a prepared Select can trigger recovery.
+const selectDecodedBytesHeader = "X-Prom-Select-Decoded-Bytes"
+
+type preparedSelectKey struct{}
+
+func preparedSelectSize(header http.Header) int64 {
+	if values := header.Values(selectDecodedBytesHeader); len(values) == 1 {
+		size, err := strconv.ParseUint(values[0], 10, 63)
+		if err == nil {
+			return int64(size)
+		}
+	}
+	return 0
 }
 
 type boundedBackendBody struct {

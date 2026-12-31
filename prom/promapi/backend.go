@@ -115,7 +115,12 @@ const (
 	selectAllCapabilities   = selectAlignedBounds | selectSourceSeries | selectRangeCapabilities
 )
 
-var errSelectCapabilityDeclined = errors.New("select backend did not confirm the requested capabilities")
+const maxSelectSubdivisions = 7
+
+var (
+	errSelectCapabilityDeclined = errors.New("select backend did not confirm the requested capabilities")
+	errSelectDecodedBudget      = errors.New("prepared Select exceeds decoded response budget")
+)
 
 func advertisedSelectCapabilities(header http.Header) selectCapabilities {
 	var caps selectCapabilities
@@ -175,15 +180,20 @@ func (b backend) applySelectCapabilities(legacy promwire.SelectRequest, alignedS
 	return req, required
 }
 
-func (b backend) selectWithDemand(ctx context.Context, legacy promwire.SelectRequest, alignedStart int64, declinedRange selectCapabilities, visit func(promwire.Series, bool) error, localFloats bool) error {
-	read := func(req promwire.SelectRequest, required selectCapabilities) error {
-		req.AcceptXORSourceSeries = req.AcceptXOR && req.KeepSourceSeries
-		req.AcceptXOR = req.AcceptXOR && !req.KeepSourceSeries
+func (b backend) selectWithDemand(ctx context.Context, legacy promwire.SelectRequest, alignedStart int64, declinedRange selectCapabilities, visit func(promwire.Series, bool, int) error, localFloats bool) error {
+	// Retry only a size refusal received before reading any rows. Each
+	// successive request must read the same backend snapshot.
+	var snapshot string
+	part, splitsLeft := 0, maxSelectSubdivisions
+	var read func(promwire.SelectRequest, selectCapabilities) error
+	read = func(req promwire.SelectRequest, required selectCapabilities) error {
+		xor := req.AcceptXOR || req.AcceptXORSourceSeries
+		req.AcceptXORSourceSeries, req.AcceptXOR = xor && req.KeepSourceSeries, xor && !req.KeepSourceSeries
 		var keepSourceSeries bool
 		decodeReq := req
 		decode := func(body io.Reader) error {
 			return selectQueryDecoder(decodeReq, func(series promwire.Series) error {
-				return visit(series, keepSourceSeries)
+				return visit(series, keepSourceSeries, part)
 			}, localFloats)(body)
 		}
 		learn := selectAllCapabilities &^ declinedRange
@@ -193,7 +203,14 @@ func (b backend) selectWithDemand(ctx context.Context, legacy promwire.SelectReq
 			learn &^= selectSourceSeries
 			required &^= selectSourceSeries
 		}
-		return b.readSelectWithCapabilities(ctx, selectPath, req, decode, learn, required, func(header http.Header) error {
+		var version string
+		err := b.readSelectWithCapabilities(ctx, selectPath, req, decode, learn, required, func(header http.Header) error {
+			if versions := header.Values(cacheVersionHeader); len(versions) == 1 && !strings.Contains(versions[0], ",") {
+				version = strings.TrimSpace(versions[0])
+			}
+			if part != 0 && version != snapshot {
+				return errors.New("Select snapshot changed during response subdivision")
+			}
 			keepSourceSeries = req.KeepSourceSeries && advertisedSelectCapabilities(header)&selectSourceSeries != 0
 			if req.AcceptXORSourceSeries {
 				// Old peers ignore this offer and return the same sample body.
@@ -202,6 +219,24 @@ func (b backend) selectWithDemand(ctx context.Context, legacy promwire.SelectReq
 			}
 			return nil
 		})
+		if !errors.Is(err, errSelectDecodedBudget) || version == "" || req.Start >= req.End || splitsLeft == 0 {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		snapshot = version
+		splitsLeft--
+		left, right := req, req
+		left.End = req.Start + int64((uint64(req.End)-uint64(req.Start))/2)
+		right.Start = left.End + 1
+		for _, child := range []promwire.SelectRequest{left, right} {
+			part++
+			if err := read(child, required); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 	if declinedRange != 0 {
 		// Use raw bounds and leave the range capability unchanged by
@@ -209,7 +244,7 @@ func (b backend) selectWithDemand(ctx context.Context, legacy promwire.SelectReq
 		return read(legacy, 0)
 	}
 	req, required := b.applySelectCapabilities(legacy, alignedStart)
-	if err := read(req, required); !errors.Is(err, errSelectCapabilityDeclined) {
+	if err := read(req, required); part != 0 || !errors.Is(err, errSelectCapabilityDeclined) {
 		return err
 	}
 	return read(legacy, 0)
@@ -298,10 +333,10 @@ func (b backend) readSelectResponse(ctx context.Context, path string, req promwi
 	// response. A nil header value marks the read as idempotent on this side.
 	r.Header["Idempotency-Key"] = nil
 	reads, _ := ctx.Value(cacheReadContextKey{}).(*cacheReadCollector)
+	cacheable := reads != nil && path == selectPath && req.End <= reads.through
 	var version string
 	if reads != nil && path == selectPath {
-		versioned := req.End <= reads.through
-		if versioned {
+		if cacheable {
 			r.Header.Set(cacheReadHeader, reads.mode)
 		}
 		defer func() {
@@ -310,6 +345,14 @@ func (b backend) readSelectResponse(ctx context.Context, path string, req promwi
 			}
 			reads.record(b.cacheIndex, req, version)
 		}()
+	}
+	// Ordinary retries compare the existing snapshot version even when
+	// the public query is not using the results cache.
+	if req.BoundResponse && (req.AcceptXOR || req.AcceptXORSourceSeries) && r.Header.Get(cacheReadHeader) == "" {
+		r.Header.Set(cacheReadHeader, "2")
+	}
+	if req.BoundResponse {
+		r = r.WithContext(context.WithValue(ctx, preparedSelectKey{}, true))
 	}
 	resp, err := b.do(r)
 	if err != nil {
@@ -388,9 +431,14 @@ func (b backend) readSelectResponse(ctx context.Context, path string, req promwi
 			return err
 		}
 	}
-	if r.Header.Get(cacheReadHeader) != "" {
+	if cacheable {
 		if versions := resp.Header.Values(cacheVersionHeader); len(versions) == 1 {
 			version = versions[0]
+		}
+	}
+	if body, ok := resp.Body.(*boundedBackendBody); req.BoundResponse && ok {
+		if preparedSelectSize(resp.Header) > body.remaining {
+			return errSelectDecodedBudget
 		}
 	}
 	return read(resp.Body)

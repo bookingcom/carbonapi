@@ -17,6 +17,7 @@ type SelectRequest struct {
 	FederatedDiscovery    bool
 	KeepSourceSeries      bool
 	SampleRemoteRead      bool
+	BoundResponse         bool // Check the backend's prepared decoded size before reading.
 	MimirQueryEngine      bool // HTTP engine profile for source sample accounting.
 	AcceptHistory         bool // In-process engine Select can consume history iterators.
 	AcceptXOR             bool
