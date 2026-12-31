@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/felixge/httpsnoop v1.1.0
-	github.com/go-graphite/go-carbon v0.19.2-0.20261231164809-6b9ee44c6119
+	github.com/go-graphite/go-carbon v0.19.2-0.20261231175555-7d4c615200bc
 	github.com/go-viper/mapstructure/v2 v2.5.0
 	github.com/golang/snappy v1.0.0
 	github.com/gorilla/handlers v1.5.2
