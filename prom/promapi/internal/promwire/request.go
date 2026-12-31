@@ -9,25 +9,26 @@ type Matcher struct{ Name, Value, Type string }
 
 // SelectRequest asks for samples or discovery data within inclusive millisecond bounds.
 type SelectRequest struct {
-	Tenant             string
-	Matchers           []Matcher
-	Start, End         int64
-	LabelsOnly         bool
-	Label              string
-	FederatedDiscovery bool
-	KeepSourceSeries   bool
-	SampleRemoteRead   bool
-	MimirQueryEngine   bool // HTTP engine profile for source sample accounting.
-	AcceptHistory      bool // In-process engine Select can consume history iterators.
-	AcceptXOR          bool
-	AcceptSourceChunks bool
-	MaxChunkBytes      int64 // HTTP header, applied to the original source chunks.
-	JoinLabels         []string
-	JoinKeys           []string
-	JoinSeriesLimit    uint32
-	JoinPeer           bool
-	Aggregate          SelectAggregate
-	Range              SelectRange
+	Tenant                string
+	Matchers              []Matcher
+	Start, End            int64
+	LabelsOnly            bool
+	Label                 string
+	FederatedDiscovery    bool
+	KeepSourceSeries      bool
+	SampleRemoteRead      bool
+	MimirQueryEngine      bool // HTTP engine profile for source sample accounting.
+	AcceptHistory         bool // In-process engine Select can consume history iterators.
+	AcceptXOR             bool
+	AcceptXORSourceSeries bool
+	AcceptSourceChunks    bool
+	MaxChunkBytes         int64 // HTTP header, applied to the original source chunks.
+	JoinLabels            []string
+	JoinKeys              []string
+	JoinSeriesLimit       uint32
+	JoinPeer              bool
+	Aggregate             SelectAggregate
+	Range                 SelectRange
 }
 
 // SelectRange describes the inclusive grid of a range function's input

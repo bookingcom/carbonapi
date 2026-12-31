@@ -70,7 +70,10 @@ func selectDecoder(req promwire.SelectRequest, visit func(promwire.Series) error
 	}
 }
 
-const selectChunkBytesHeader = "X-Prom-Select-Chunk-Bytes"
+const (
+	selectChunkBytesHeader    = "X-Prom-Select-Chunk-Bytes"
+	selectXORSourceSeriesMode = "xor-source-series"
+)
 
 func (b backend) selectWithChunkBytes(ctx context.Context, req promwire.SelectRequest, remaining *int64, visit func(promwire.Series) error) error {
 	return b.readSelectWithCapabilities(ctx, selectPath, req, selectDecoder(req, visit), 0, 0, func(header http.Header) error {
@@ -174,12 +177,15 @@ func (b backend) applySelectCapabilities(legacy promwire.SelectRequest, alignedS
 
 func (b backend) selectWithDemand(ctx context.Context, legacy promwire.SelectRequest, alignedStart int64, declinedRange selectCapabilities, visit func(promwire.Series, bool) error, localFloats bool) error {
 	read := func(req promwire.SelectRequest, required selectCapabilities) error {
-		// XOR responses do not preserve sample-less source series.
+		req.AcceptXORSourceSeries = req.AcceptXOR && req.KeepSourceSeries
 		req.AcceptXOR = req.AcceptXOR && !req.KeepSourceSeries
 		var keepSourceSeries bool
-		decode := selectQueryDecoder(req, func(series promwire.Series) error {
-			return visit(series, keepSourceSeries)
-		}, localFloats)
+		decodeReq := req
+		decode := func(body io.Reader) error {
+			return selectQueryDecoder(decodeReq, func(series promwire.Series) error {
+				return visit(series, keepSourceSeries)
+			}, localFloats)(body)
+		}
 		learn := selectAllCapabilities &^ declinedRange
 		if legacy.KeepSourceSeries {
 			// Instant aggregation can observe sample-less inputs on the
@@ -189,6 +195,11 @@ func (b backend) selectWithDemand(ctx context.Context, legacy promwire.SelectReq
 		}
 		return b.readSelectWithCapabilities(ctx, selectPath, req, decode, learn, required, func(header http.Header) error {
 			keepSourceSeries = req.KeepSourceSeries && advertisedSelectCapabilities(header)&selectSourceSeries != 0
+			if req.AcceptXORSourceSeries {
+				// Old peers ignore this offer and return the same sample body.
+				decodeReq.AcceptXOR = keepSourceSeries &&
+					header.Get(prom.SelectChunksHeader) == selectXORSourceSeriesMode
+			}
 			return nil
 		})
 	}
@@ -273,6 +284,8 @@ func (b backend) readSelectResponse(ctx context.Context, path string, req promwi
 	}
 	if req.AcceptSourceChunks {
 		r.Header.Set(prom.SelectChunksHeader, prom.SelectSourceChunksMode)
+	} else if req.AcceptXORSourceSeries {
+		r.Header.Set(prom.SelectChunksHeader, selectXORSourceSeriesMode)
 	} else if req.AcceptXOR {
 		r.Header.Set(prom.SelectChunksHeader, "xor")
 	}

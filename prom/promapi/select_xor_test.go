@@ -149,3 +149,98 @@ func testXORChunks(t *testing.T, points []promwire.Sample, size int) []byte {
 	}
 	return chunks
 }
+
+func TestStrictInstantSelectNegotiatesXORWithSourceSeries(t *testing.T) {
+	const metric = "demo_float_total"
+	points := make([]promwire.Sample, 64)
+	for i := range points {
+		points[i] = promwire.Sample{Timestamp: int64(57+i) * 1000, Value: float64(i)}
+	}
+	fixture := []engineFixtureSeries{
+		{metric: metric, labels: []promwire.Label{{Name: "ordinal", Value: "0"}, {Name: "persona", Value: "west"}}, points: points},
+		{metric: metric, labels: []promwire.Label{{Name: "ordinal", Value: "1"}, {Name: "persona", Value: "east"}}, points: points},
+		{metric: metric, labels: []promwire.Label{{Name: "ordinal", Value: "2"}, {Name: "persona", Value: "west"}}},
+	}
+	scalar := encodeFilteredEngineFixture([]engineFixtureSeries{fixture[1], fixture[0]}, rangeSplit{0, 120000}, func(engineFixtureSeries) bool { return true })
+	xor := []byte{0x08, 5}
+	for _, row := range fixture {
+		var frame []byte
+		for _, label := range append([]promwire.Label{{Name: "__name__", Value: row.metric}}, row.labels...) {
+			field := fixtureBytes(nil, 1, []byte(label.Name))
+			field = fixtureBytes(field, 2, []byte(label.Value))
+			frame = fixtureBytes(frame, 1, field)
+		}
+		if len(row.points) == 0 {
+			scalar = fixtureBytes(scalar, 2, frame)
+		} else {
+			frame = fixtureBytes(frame, 6, testXORChunks(t, row.points, 64))
+		}
+		xor = fixtureBytes(xor, 2, frame)
+	}
+	xor = append(xor, 0x20, 1)
+	limit := int64(len(xor))
+	if limit >= int64(len(scalar)) {
+		t.Fatal("test requires a byte limit between the two decoded body lengths")
+	}
+	query := engineRouteRequest{endpoint: "query", params: url.Values{
+		"query": {"sum by (persona) (sum_over_time(increase(" + metric + "[2m])[86400s:2m]))"},
+		"time":  {"120"},
+	}}
+	run := func(limit int64, body []byte, chunks, capabilities string) *httptest.ResponseRecorder {
+		t.Helper()
+		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/prom/v1/select" || r.Header.Get("X-Prom-Select-Chunks") != selectXORSourceSeriesMode ||
+				r.Header.Get("X-Prom-Select-Metadata") != "chunks" {
+				t.Errorf("unexpected Select offer: %s %v", r.URL.Path, r.Header)
+			}
+			w.Header().Set("Content-Type", promwire.ContentType)
+			if chunks != "" {
+				w.Header().Set("X-Prom-Select-Chunks", chunks)
+			}
+			if capabilities != "" {
+				w.Header().Set(selectCapabilitiesHeader, capabilities)
+			}
+			w.Header().Set("Content-Encoding", "gzip")
+			writer := gzip.NewWriter(w)
+			_, _ = writer.Write(body)
+			if err := writer.Close(); err != nil {
+				t.Error(err)
+			}
+		}))
+		defer srv.Close()
+		api := newHTTPSFixtureAPI(t, srv, HTTPSBackendOptions{MaxResponseBytes: limit}, 0, FrontendOptions{Engine: "strict"})
+		mux := http.NewServeMux()
+		api.RegisterQueries(mux, "")
+		return query.serve(mux)
+	}
+	const source = "source-series"
+	baseline := run(int64(len(scalar)), scalar, "", source)
+	if baseline.Code != http.StatusOK || !strings.Contains(baseline.Body.String(), `"persona":"west"`) ||
+		!strings.Contains(baseline.Body.String(), `"persona":"east"`) {
+		t.Fatalf("legacy scalar baseline: HTTP %d %s", baseline.Code, baseline.Body)
+	}
+	if got := run(limit, xor, selectXORSourceSeriesMode, source); got.Code != baseline.Code || got.Body.String() != baseline.Body.String() {
+		t.Fatalf("XOR returned HTTP %d %s, want HTTP %d %s", got.Code, got.Body, baseline.Code, baseline.Body)
+	}
+	const oversize = `{"status":"error","errorType":"internal","error":"expanding series: HTTPS backend response exceeds the byte limit"}`
+	for _, tc := range []struct {
+		name       string
+		limit      int64
+		body       []byte
+		chunks     string
+		capability string
+		want       string
+	}{
+		{"XOR one byte over", limit - 1, xor, selectXORSourceSeriesMode, source, oversize},
+		{"old backend over", limit, scalar, "", source, oversize},
+		{"missing acknowledgment", limit, xor, "", source, "unsupported select response version"},
+		{"missing preservation", limit, xor, selectXORSourceSeriesMode, "", "unsupported select response version"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := run(tc.limit, tc.body, tc.chunks, tc.capability)
+			if got.Code != http.StatusInternalServerError || !strings.Contains(got.Body.String(), tc.want) {
+				t.Fatalf("HTTP %d %s, want HTTP 500 containing %s", got.Code, got.Body, tc.want)
+			}
+		})
+	}
+}
