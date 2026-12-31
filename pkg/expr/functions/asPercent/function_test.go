@@ -1,6 +1,8 @@
 package asPercent
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -196,4 +198,89 @@ func TestAsPercent(t *testing.T) {
 		})
 	}
 
+}
+
+func TestAsPercentNegativeNodeOffsets(t *testing.T) {
+	now32 := int32(time.Now().Unix())
+
+	values := map[parser.MetricRequest][]*types.MetricData{
+		{"metric*.cpu.*", 0, 1}: {
+			types.MakeMetricData("metric1.cpu.user", []float64{1, 2, 3}, 1, now32),
+			types.MakeMetricData("metric2.cpu.user", []float64{3, 2, 1}, 1, now32),
+			types.MakeMetricData("metric1.cpu.sys", []float64{4, 4, 4}, 1, now32),
+		},
+	}
+
+	tests := []struct {
+		name    string
+		targets []string
+		want    []*types.MetricData
+	}{
+		{
+			name: "last node",
+			targets: []string{
+				`asPercent(metric*.cpu.*,None,2)`,
+				`asPercent(metric*.cpu.*,None,-1)`,
+				`asPercent(metric*.cpu.*,None,1,-1)`,
+				`asPercent(metric*.cpu.*,None,-2,-1)`,
+			},
+			want: []*types.MetricData{
+				types.MakeMetricData("asPercent(metric1.cpu.sys,metric1.cpu.sys)", []float64{100, 100, 100}, 1, now32),
+				types.MakeMetricData("asPercent(metric1.cpu.user,sumSeries(metric*.cpu.*))", []float64{25, 50, 75}, 1, now32),
+				types.MakeMetricData("asPercent(metric2.cpu.user,sumSeries(metric*.cpu.*))", []float64{75, 50, 25}, 1, now32),
+			},
+		},
+		{
+			name: "middle node",
+			targets: []string{
+				`asPercent(metric*.cpu.*,None,1)`,
+				`asPercent(metric*.cpu.*,None,-2)`,
+			},
+			want: []*types.MetricData{
+				types.MakeMetricData("asPercent(metric1.cpu.user,sumSeries(metric*.cpu.*))", []float64{12.5, 25, 37.5}, 1, now32),
+				types.MakeMetricData("asPercent(metric2.cpu.user,sumSeries(metric*.cpu.*))", []float64{37.5, 25, 12.5}, 1, now32),
+				types.MakeMetricData("asPercent(metric1.cpu.sys,sumSeries(metric*.cpu.*))", []float64{50, 50, 50}, 1, now32),
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		for _, target := range tt.targets {
+			target := target
+			t.Run(tt.name+"/"+target, func(t *testing.T) {
+				th.TestEvalExpr(t, &th.EvalTestItem{
+					Target: target,
+					M:      values,
+					Want:   tt.want,
+				})
+			})
+		}
+	}
+}
+
+func TestAsPercentNodeOffsetsOutOfRange(t *testing.T) {
+	now32 := int32(time.Now().Unix())
+	values := map[parser.MetricRequest][]*types.MetricData{
+		{"metric*.cpu.*", 0, 1}: {
+			types.MakeMetricData("metric1.cpu.user", []float64{1, 2, 3}, 1, now32),
+		},
+	}
+
+	for _, target := range []string{
+		`asPercent(metric*.cpu.*,None,3)`,
+		`asPercent(metric*.cpu.*,None,-4)`,
+		`asPercent(metric*.cpu.*,None,0,-4)`,
+	} {
+		t.Run(target, func(t *testing.T) {
+			e, _, err := parser.ParseExpr(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = metadata.GetEvaluator().EvalExpr(context.Background(), e, 0, 1, values, th.NoopGetTargetData)
+			if !errors.Is(err, parser.ErrInvalidArgumentValue) {
+				t.Fatalf("got error %v, want %v", err, parser.ErrInvalidArgumentValue)
+			}
+		})
+	}
 }
