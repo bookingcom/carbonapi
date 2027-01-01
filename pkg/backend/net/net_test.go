@@ -7,12 +7,15 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/bookingcom/carbonapi/pkg/cfg"
+	"github.com/bookingcom/carbonapi/pkg/types"
+	wire "github.com/bookingcom/carbonapi/pkg/types/encoding/carbonapi_v2"
 	"github.com/bookingcom/carbonapi/pkg/util"
+	"go.uber.org/zap"
 )
 
 // Building an uncompressed Graphite backend HTTP request with an existing request ID uses at most six heap allocations.
@@ -31,31 +34,56 @@ func TestPerfBackendHTTPRequestAllocations(t *testing.T) {
 	}
 }
 
-// Graphite HTTP backends enable all three render optimizations by default: streaming decode, native gzip when built in, and packed points.
-func TestPerfRenderDefaultsAndIndependentOptOuts(t *testing.T) {
-	flags := []string{"CARBONAPI_STREAM_RENDER", "CARBONAPI_NATIVE_GZIP", "CARBONAPI_PACK_BACKEND_POINTS"}
-	for _, flag := range flags {
-		t.Setenv(flag, "")
-		if err := os.Unsetenv(flag); err != nil {
-			t.Fatal(err)
+// A default Graphite HTTP render of the 1,440-point sparse gzip fixture retains no dense point arrays while waiting for replica merge.
+func TestPerfDefaultRenderPendingPoints(t *testing.T) {
+	t.Setenv("CARBONAPI_STREAM_RENDER", "")
+	t.Setenv("CARBONAPI_NATIVE_GZIP", "")
+	t.Setenv("CARBONAPI_PACK_BACKEND_POINTS", "")
+	sparse := types.Metric{Name: "metric.sparse", StartTime: 1, StopTime: 1441, StepTime: 1, Values: make([]float64, 1440), IsAbsent: make([]bool, 1440)}
+	for index := range sparse.Values {
+		sparse.IsAbsent[index] = index%31 != 0
+		if !sparse.IsAbsent[index] {
+			sparse.Values[index] = float64(index)
 		}
 	}
-	for _, disabled := range append([]string{""}, flags...) {
-		t.Run("disabled="+disabled, func(t *testing.T) {
-			if disabled != "" {
-				t.Setenv(disabled, "0")
+	body, err := wire.RenderEncoder([]types.Metric{sparse})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := store(body)
+	defer server.Close()
+	backend, err := New(Config{Address: server.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	metrics, err := backend.RenderPacked(t.Context(), types.NewRenderRequest([]string{sparse.Name}, sparse.StartTime, sparse.StopTime))
+	if err != nil || len(metrics) != 1 {
+		t.Fatalf("sparse gzip render returned %d metrics, error %v", len(metrics), err)
+	}
+	if values, absences := cap(metrics[0].Values), cap(metrics[0].IsAbsent); values != 0 || absences != 0 {
+		t.Errorf("pending sparse replica retains %d dense values and %d absence slots, want neither", values, absences)
+	}
+	merged, _ := types.MergeMetrics([][]types.Metric{metrics}, cfg.RenderReplicaMismatchConfig{}, zap.NewNop())
+	if len(merged) != 1 || len(merged[0].Values) != len(sparse.Values) || merged[0].IsAbsent[31] || merged[0].Values[31] != 31 || !merged[0].IsAbsent[32] {
+		t.Fatal("replica merge did not recover the original sparse points")
+	}
+}
+
+func TestRenderOptimizationOptOuts(t *testing.T) {
+	flags := []string{"CARBONAPI_STREAM_RENDER", "CARBONAPI_NATIVE_GZIP", "CARBONAPI_PACK_BACKEND_POINTS"}
+	for _, disabled := range flags {
+		t.Run(disabled, func(t *testing.T) {
+			for _, flag := range flags {
+				t.Setenv(flag, "1")
 			}
-			b, err := New(Config{Address: "localhost:8080"})
+			t.Setenv(disabled, "0")
+			backend, err := New(Config{Address: "localhost:8080"})
 			if err != nil {
 				t.Fatal(err)
 			}
-			for flag, enabled := range map[string]bool{
-				flags[0]: b.streamRender,
-				flags[1]: b.nativeGzip,
-				flags[2]: b.packRender,
-			} {
-				if enabled != (flag != disabled) {
-					t.Errorf("%s enabled=%v with %s disabled", flag, enabled, disabled)
+			for index, enabled := range []bool{backend.streamRender, backend.nativeGzip, backend.packRender} {
+				if want := flags[index] != disabled; enabled != want {
+					t.Errorf("%s enabled = %v with %s disabled, want %v", flags[index], enabled, disabled, want)
 				}
 			}
 		})

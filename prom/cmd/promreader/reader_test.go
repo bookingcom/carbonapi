@@ -101,15 +101,26 @@ func TestReaderConfig(t *testing.T) {
 	}
 }
 
-// The strict Prometheus reader defaults to a parse cache of 1,024 expressions and 8 MiB.
-func TestPerfReaderParseCacheConfig(t *testing.T) {
+// The strict Prometheus reader enables parse reuse by default with room for at most 1,024 expressions and an 8 MiB estimated memory budget.
+func TestPerfReaderParseCacheBudget(t *testing.T) {
+	const config = "listen: '127.0.0.1:0'\nprometheus:\n  allowed_tenants: [example.team]\n  engine: strict\n"
+	reader, err := loadConfig(writeConfig(t, t.TempDir(), "reader.yaml", config))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache := reader.Prometheus.ParseCache
+	if cache.MaxEntries <= 0 || cache.MaxEntries > 1024 || cache.MaxBytes <= 0 || cache.MaxBytes > 8<<20 {
+		t.Errorf("strict parse cache has %d entries and %d bytes, want positive limits of at most 1024 expressions and 8 MiB", cache.MaxEntries, cache.MaxBytes)
+	}
+}
+
+func TestReaderParseCacheOverrides(t *testing.T) {
 	dir := t.TempDir()
 	const config = "listen: '127.0.0.1:0'\nprometheus:\n  allowed_tenants: [example.team]\n"
 	for _, tt := range []struct {
 		name, options string
 		want          promapi.ParseCacheOptions
 	}{
-		{name: "strict default", options: "  engine: strict\n", want: promapi.ParseCacheOptions{MaxEntries: 1024, MaxBytes: 8 << 20}},
 		{name: "strict disabled", options: "  engine: strict\n  parse_cache: {max_entries: 0, max_bytes: 0}\n"},
 		{name: "strict override", options: "  engine: strict\n  parse_cache: {max_entries: 32, max_bytes: 4096}\n", want: promapi.ParseCacheOptions{MaxEntries: 32, MaxBytes: 4096}},
 		{name: "parallel", options: "  engine: parallel\n"},

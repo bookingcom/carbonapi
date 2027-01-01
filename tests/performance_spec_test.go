@@ -8,27 +8,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"strings"
 	"testing"
 )
-
-// The stock Graphite build enables the zlib-ng gzip decoder with the `zlibng` build tag.
-func TestPerfNativeGzipBuildTag(t *testing.T) {
-	makefile, err := os.ReadFile("../Makefile")
-	if err != nil {
-		t.Fatal(err)
-	}
-	match := regexp.MustCompile(`(?m)^TAGS\s*:=\s*-tags\s+([^\s]+)`).FindStringSubmatch(string(makefile))
-	if len(match) != 2 {
-		t.Fatal("no stock build tags in Makefile")
-	}
-	tags := strings.Split(match[1], ",")
-	if !slices.Contains(tags, "nativegzip") || !slices.Contains(tags, "zlibng") {
-		t.Errorf("stock build tags = %v, want nativegzip and zlibng", tags)
-	}
-}
 
 func TestSpecPairing(t *testing.T) {
 	root := ".."

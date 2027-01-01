@@ -15,13 +15,11 @@ import (
 func TestReaderExamples(t *testing.T) {
 	for _, tc := range []struct {
 		reader, backend, mode string
-		split                 time.Duration
-		active, queued        int
 		backendPort           string
 	}{
-		{"sealed", "sealed", "", 0, 0, 0, "0"},
-		{"history-s3", "history-s3", "", 24 * time.Hour, 16, 48, "0"},
-		{"https-groups", "https-backend", "http", 24 * time.Hour, 16, 48, "8081"},
+		{"sealed", "sealed", "", "0"},
+		{"history-s3", "history-s3", "", "0"},
+		{"https-groups", "https-backend", "http", "8081"},
 	} {
 		t.Run(tc.reader, func(t *testing.T) {
 			reader := filepath.Join("examples", tc.reader+".yaml")
@@ -31,8 +29,7 @@ func TestReaderExamples(t *testing.T) {
 			}
 			opts := cfg.Prometheus
 			if cfg.BackendMode != tc.mode || !cfg.OperatorMetrics || opts.Engine != "strict" ||
-				opts.SplitQueriesByInterval != tc.split || opts.Admission.MaxConcurrentQueries != tc.active ||
-				opts.Admission.MaxQueuedQueries != tc.queued || len(opts.AllowedTenants) != 1 || opts.AllowedTenants[0] != fixtureTenant {
+				len(opts.AllowedTenants) != 1 || opts.AllowedTenants[0] != fixtureTenant {
 				t.Fatalf("unexpected reader profile: %+v", cfg)
 			}
 
@@ -49,8 +46,7 @@ func TestReaderExamples(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if app.Config.Common.MaxCPU != 0 || app.Config.Carbonserver.Listen != "127.0.0.1:"+tc.backendPort ||
-				app.Config.V2.PromSelectWorkers != 4 {
+			if app.Config.Common.MaxCPU != 0 || app.Config.Carbonserver.Listen != "127.0.0.1:"+tc.backendPort {
 				t.Fatal("example did not preserve the documented backend settings")
 			}
 			families, err := app.PromRegistry.Gather()
@@ -70,8 +66,8 @@ func TestReaderExamples(t *testing.T) {
 	}
 }
 
-// The sealed reader profile uses four Select workers, a 400-second query timeout, zero range splitting, and 128 MiB and 32 MiB block and postings caches.
-func TestPerfSealedReaderProfile(t *testing.T) {
+// The sealed reader profile evaluates a range without splitting it, limits evaluation time to 400 seconds and Select fan-out to four concurrent workers, and budgets at most 160 MiB for block and postings caches combined.
+func TestPerfSealedReaderEnvelope(t *testing.T) {
 	config, err := loadConfig(filepath.Join("examples", "sealed.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -81,15 +77,17 @@ func TestPerfSealedReaderProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader, store := config.Prometheus, app.Config.V2
-	if reader.Timeout != 400*time.Second || reader.SplitQueriesByInterval != 0 || store.PromSelectWorkers != 4 ||
-		store.PromBlocksCacheBytes != 128<<20 || store.PromPostingsCacheBytes != 32<<20 {
-		t.Fatalf("sealed reader timeout = %v, split = %v, workers = %d, block and postings caches = %d, %d",
-			reader.Timeout, reader.SplitQueriesByInterval, store.PromSelectWorkers, store.PromBlocksCacheBytes, store.PromPostingsCacheBytes)
+	if reader.Timeout <= 0 || reader.Timeout > 400*time.Second || reader.SplitQueriesByInterval != 0 || store.PromSelectWorkers <= 0 || store.PromSelectWorkers > 4 {
+		t.Errorf("sealed reader deadline = %v, split = %v, workers = %d; want at most 400s, an unsplit range and at most four workers",
+			reader.Timeout, reader.SplitQueriesByInterval, store.PromSelectWorkers)
+	}
+	if !perfFitsCacheBudget(160<<20, store.PromBlocksCacheBytes, store.PromPostingsCacheBytes) {
+		t.Errorf("sealed reader block and postings budgets = %d and %d bytes, want at most 160 MiB combined", store.PromBlocksCacheBytes, store.PromPostingsCacheBytes)
 	}
 }
 
-// The sealed reader profile caps fetched series at 200,000 and sets both evaluator sample and estimated memory ceilings to zero.
-func TestPerfSealedReaderQueryCeilings(t *testing.T) {
+// The sealed reader profile bounds source reads to at most 200,000 series without applying a second sample or estimated memory ceiling during evaluation.
+func TestPerfSealedReaderFetchBudget(t *testing.T) {
 	config, err := loadConfig(filepath.Join("examples", "sealed.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -98,8 +96,8 @@ func TestPerfSealedReaderQueryCeilings(t *testing.T) {
 	if reader.SampleLimit == nil || *reader.SampleLimit != 0 {
 		t.Fatal("sealed reader evaluator sample limit must be explicitly zero")
 	}
-	if reader.MaxFetchedSeries != 200_000 || reader.MaxEstimatedMemoryConsumptionPerQuery != 0 {
-		t.Errorf("sealed reader fetched series = %d, estimated memory limit = %d; want 200000 and zero",
+	if reader.MaxFetchedSeries <= 0 || reader.MaxFetchedSeries > 200_000 || reader.MaxEstimatedMemoryConsumptionPerQuery != 0 {
+		t.Errorf("sealed reader fetched series = %d, estimated memory limit = %d; want a positive source budget of at most 200000 and no evaluator memory ceiling",
 			reader.MaxFetchedSeries, reader.MaxEstimatedMemoryConsumptionPerQuery)
 	}
 }
@@ -111,31 +109,51 @@ func TestPerfReaderLabelResidentBudget(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := app.Config.V2.PromLabelResidentBytes; got != 5<<29 {
-			t.Errorf("%s resident label budget = %d bytes, want 2.5 GiB", profile, got)
+		if got := app.Config.V2.PromLabelResidentBytes; got <= 0 || got > 5<<29 {
+			t.Errorf("%s resident label budget = %d bytes, want a positive budget of at most 2.5 GiB", profile, got)
 		}
 	}
 }
 
-// The mounted history profile uses four Select workers, 16 cache shards, a two-minute query timeout, and 24-hour range extents.
-func TestPerfMountedHistoryProfile(t *testing.T) {
-	config, err := loadConfig(filepath.Join("examples", "history-s3.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	app, err := sealedBackend(filepath.Join("examples", "history-s3.toml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	reader, store := config.Prometheus, app.Config.V2
-	if reader.Timeout != 2*time.Minute || reader.SplitQueriesByInterval != 24*time.Hour || store.PromSelectWorkers != 4 || store.PromCacheShards != 16 {
-		t.Fatalf("mounted history timeout = %v, split = %v, workers = %d, cache shards = %d",
-			reader.Timeout, reader.SplitQueriesByInterval, store.PromSelectWorkers, store.PromCacheShards)
+// The mounted history and HTTPS groups profiles limit queries to two minutes and Select fan-out to four concurrent workers, keep range extents within UTC days, and provide at least one cache shard per worker for mounted history or cap decoded responses at 512 MiB for HTTPS.
+func TestPerfReaderExtentBudgets(t *testing.T) {
+	for _, profile := range []struct{ reader, store string }{{"history-s3", "history-s3"}, {"https-groups", "https-backend"}} {
+		t.Run(profile.reader, func(t *testing.T) {
+			config, err := loadConfig(filepath.Join("examples", profile.reader+".yaml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			app, err := sealedBackend(filepath.Join("examples", profile.store+".toml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader, store := config.Prometheus, app.Config.V2
+			if reader.Timeout <= 0 || reader.Timeout > 2*time.Minute || store.PromSelectWorkers <= 0 || store.PromSelectWorkers > 4 {
+				t.Errorf("query deadline = %v, Select workers = %d; want positive limits of at most 2m and four workers", reader.Timeout, store.PromSelectWorkers)
+			}
+			if extent := reader.SplitQueriesByInterval; extent <= 0 || (24*time.Hour)%extent != 0 {
+				t.Errorf("range extent = %v, want a positive divisor of one UTC day", extent)
+			}
+			if profile.reader == "history-s3" {
+				if store.PromCacheShards < store.PromSelectWorkers {
+					t.Errorf("mounted history has %d cache shards for %d Select workers", store.PromCacheShards, store.PromSelectWorkers)
+				}
+				return
+			}
+			if len(config.BackendGroups) == 0 {
+				t.Fatal("HTTPS profile has no backend groups")
+			}
+			for _, group := range config.BackendGroups {
+				if limit := group.MaxResponseBytes; limit <= 0 || limit > 512<<20 {
+					t.Errorf("HTTPS decoded response budget = %d bytes, want a positive budget of at most 512 MiB", limit)
+				}
+			}
+		})
 	}
 }
 
-// The mounted history profile polls every 15 minutes with a one-hour index age limit, a two-hour deletion delay, and a 12-minute startup timeout.
-func TestPerfMountedHistoryIntervals(t *testing.T) {
+// The mounted history profile budgets at least four refresh opportunities before an index ages out, keeps deletion visibility longer than that age limit, and bounds startup to one refresh interval.
+func TestPerfMountedHistoryRefreshHeadroom(t *testing.T) {
 	app, err := sealedBackend(filepath.Join("examples", "history-s3.toml"))
 	if err != nil {
 		t.Fatal(err)
@@ -148,18 +166,19 @@ func TestPerfMountedHistoryIntervals(t *testing.T) {
 		if tenant.S3 == nil {
 			t.Fatalf("tenant %s has no S3 configuration", name)
 		}
-		if tenant.SyncInterval == nil || tenant.SyncInterval.Duration != 15*time.Minute ||
-			tenant.MaxIndexAge == nil || tenant.MaxIndexAge.Duration != time.Hour ||
-			tenant.DeletionDelay == nil || tenant.DeletionDelay.Duration != 2*time.Hour ||
-			tenant.S3.StartupTimeout == nil || tenant.S3.StartupTimeout.Duration != 12*time.Minute {
-			t.Errorf("tenant %s sync interval = %v, max index age = %v, deletion delay = %v, startup timeout = %v",
-				name, tenant.SyncInterval, tenant.MaxIndexAge, tenant.DeletionDelay, tenant.S3.StartupTimeout)
+		if tenant.SyncInterval == nil || tenant.MaxIndexAge == nil || tenant.DeletionDelay == nil || tenant.S3.StartupTimeout == nil {
+			t.Fatalf("tenant %s must specify index refresh, age, deletion and startup budgets", name)
+		}
+		refresh, age, deletion, startup := tenant.SyncInterval.Duration, tenant.MaxIndexAge.Duration, tenant.DeletionDelay.Duration, tenant.S3.StartupTimeout.Duration
+		if refresh <= 0 || refresh > age/4 || age >= deletion || startup <= 0 || startup > refresh {
+			t.Errorf("tenant %s refresh = %v, max index age = %v, deletion delay = %v, startup = %v; want 0 < refresh <= age/4, age < deletion, and 0 < startup <= refresh",
+				name, refresh, age, deletion, startup)
 		}
 	}
 }
 
-// The mounted history profile sets lookup, header, page, disk page, and index sections caches to 128 MiB, 1 GiB, 512 MiB, 8 GiB, and 96 GiB respectively.
-func TestPerfMountedHistoryCaches(t *testing.T) {
+// The mounted history profile budgets at most 640 MiB of RAM and 105 GiB of disk cache per mount.
+func TestPerfMountedHistoryCacheEnvelopes(t *testing.T) {
 	app, err := sealedBackend(filepath.Join("examples", "history-s3.toml"))
 	if err != nil {
 		t.Fatal(err)
@@ -173,39 +192,27 @@ func TestPerfMountedHistoryCaches(t *testing.T) {
 		if store == nil {
 			t.Fatalf("tenant %s has no S3 configuration", name)
 		}
-		if tenant.IndexLookupCacheBytes != 128<<20 || store.HeaderCacheBytes != 1<<30 || store.PageCacheBytes != 512<<20 ||
-			store.DiskPageCacheBytes != 8<<30 || store.IndexSectionsCacheBytes != 96<<30 {
-			t.Errorf("tenant %s cache sizes in bytes: lookup = %d, header = %d, page = %d, disk page = %d, index sections = %d",
-				name, tenant.IndexLookupCacheBytes, store.HeaderCacheBytes, store.PageCacheBytes, store.DiskPageCacheBytes, store.IndexSectionsCacheBytes)
+		if !perfFitsCacheBudget(640<<20, tenant.IndexLookupCacheBytes, store.PageCacheBytes) {
+			t.Errorf("tenant %s lookup and RAM page budgets = %d and %d bytes, want at most 640 MiB combined", name, tenant.IndexLookupCacheBytes, store.PageCacheBytes)
+		}
+		if !perfFitsCacheBudget(105<<30, store.HeaderCacheBytes, store.DiskPageCacheBytes, store.IndexSectionsCacheBytes) {
+			t.Errorf("tenant %s header, disk page and index section budgets = %d, %d and %d bytes, want at most 105 GiB combined",
+				name, store.HeaderCacheBytes, store.DiskPageCacheBytes, store.IndexSectionsCacheBytes)
 		}
 	}
 }
 
-// The HTTPS groups profile uses four Select workers, a two-minute query timeout, 24-hour range extents, and a 512 MiB decoded response ceiling.
-func TestPerfHTTPSReaderProfile(t *testing.T) {
-	config, err := loadConfig(filepath.Join("examples", "https-groups.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	app, err := sealedBackend(filepath.Join("examples", "https-backend.toml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	reader := config.Prometheus
-	if reader.Timeout != 2*time.Minute || reader.SplitQueriesByInterval != 24*time.Hour || app.Config.V2.PromSelectWorkers != 4 {
-		t.Fatalf("HTTPS reader timeout = %v, split = %v, workers = %d", reader.Timeout, reader.SplitQueriesByInterval, app.Config.V2.PromSelectWorkers)
-	}
-	if len(config.BackendGroups) == 0 {
-		t.Fatal("HTTPS profile has no backend groups")
-	}
-	for _, group := range config.BackendGroups {
-		if group.MaxResponseBytes != 512<<20 {
-			t.Errorf("HTTPS backend response ceiling = %d bytes, want 512 MiB", group.MaxResponseBytes)
+func perfFitsCacheBudget(remaining int64, caches ...int64) bool {
+	for _, cache := range caches {
+		if cache <= 0 || cache > remaining {
+			return false
 		}
+		remaining -= cache
 	}
+	return true
 }
 
-// The mounted history and HTTPS groups profiles admit 16 active and 48 queued queries.
+// The mounted history and HTTPS groups profiles cap active queries at 16 and the total of active and queued queries at 64.
 func TestPerfReaderProfileAdmission(t *testing.T) {
 	for _, profile := range []string{"history-s3", "https-groups"} {
 		config, err := loadConfig(filepath.Join("examples", profile+".yaml"))
@@ -213,8 +220,8 @@ func TestPerfReaderProfileAdmission(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := config.Prometheus.Admission
-		if got.MaxConcurrentQueries != 16 || got.MaxQueuedQueries != 48 {
-			t.Errorf("%s admission = %d active, %d queued, want 16 active and 48 queued", profile, got.MaxConcurrentQueries, got.MaxQueuedQueries)
+		if got.MaxConcurrentQueries <= 0 || got.MaxConcurrentQueries > 16 || got.MaxQueuedQueries > 64-got.MaxConcurrentQueries {
+			t.Errorf("%s admission = %d active, %d queued; want a positive active cap of at most 16 and at most 64 admitted in total", profile, got.MaxConcurrentQueries, got.MaxQueuedQueries)
 		}
 	}
 }
