@@ -23,6 +23,30 @@ import (
 	"github.com/prometheus/prometheus/promql/parser"
 )
 
+// Small Prometheus JSON responses retain buffers up to 64 KiB for reuse.
+func TestPerfQueryJSONPoolLimit(t *testing.T) {
+	if maxPooledQueryJSONBytes != 64<<10 {
+		t.Errorf("pooled query JSON capacity = %d bytes, want 64 KiB", maxPooledQueryJSONBytes)
+	}
+}
+
+// A 16-series instant Prometheus JSON response uses at most two heap allocations after warm-up.
+func TestPerfQueryJSONAllocations(t *testing.T) {
+	vector := make(promql.Vector, 16)
+	for index := range vector {
+		vector[index] = promql.Sample{T: 1234, F: float64(index), Metric: labels.FromStrings("instance", strconv.Itoa(index))}
+	}
+	var value parser.Value = vector
+	recorder := httptest.NewRecorder()
+	allocs := testing.AllocsPerRun(50, func() {
+		recorder.Body.Reset()
+		writeQueryJSON(recorder, value, nil, nil, true)
+	})
+	if allocs > 2 || recorder.Body.Len() == 0 {
+		t.Errorf("JSON response used %v allocations for %d bytes, want at most 2 allocations and a nonempty response", allocs, recorder.Body.Len())
+	}
+}
+
 func TestQueryJSONMatchesLegacy(t *testing.T) {
 	rng := rand.New(rand.NewSource(27))
 	negativeZero := math.Copysign(0, -1)

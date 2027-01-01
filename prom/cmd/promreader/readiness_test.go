@@ -59,6 +59,21 @@ func TestReadinessProbeConfig(t *testing.T) {
 	}
 }
 
+// Prometheus backend readiness polls every five seconds and configured tenant probes default to 30 seconds, both with two-second timeouts.
+func TestPerfReadinessProbeIntervals(t *testing.T) {
+	const yaml = "listen: '127.0.0.1:0'\nprometheus:\n  allowed_tenants: [example.team]\nreadiness_probe: {tenant: example.team, query: up}\n"
+	config, err := loadConfig(writeConfig(t, t.TempDir(), "reader.yaml", yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if backendCheckInterval != 5*time.Second || backendCheckTimeout != 2*time.Second {
+		t.Errorf("backend readiness interval = %v, timeout = %v", backendCheckInterval, backendCheckTimeout)
+	}
+	if len(config.ReadinessProbes) != 1 || config.ReadinessProbes[0].Interval != 30*time.Second || config.ReadinessProbes[0].Timeout != 2*time.Second {
+		t.Errorf("default tenant readiness probes = %+v", config.ReadinessProbes)
+	}
+}
+
 func TestReadinessWaitsForHistory(t *testing.T) {
 	historyErr := errors.New("history tenant: bucket index corrupted")
 	ready := &readiness{historyReady: func() error { return historyErr }}

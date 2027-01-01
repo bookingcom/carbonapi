@@ -7,6 +7,24 @@ import (
 	"testing"
 )
 
+// Encoding 1,440 Graphite JSON datapoints uses one heap allocation.
+func TestPerfGraphiteJSONAllocations(t *testing.T) {
+	values := make([]float64, 1440)
+	for index := range values {
+		values[index] = 12.5
+	}
+	values[720] = math.NaN()
+	results := []*MetricData{
+		MakeMetricData("metric.render", values[:720], 60, 1700000000),
+		MakeMetricData(`metric."quoted"`, values[720:], 60, 1700000000),
+	}
+	var encoded []byte
+	allocations := testing.AllocsPerRun(20, func() { encoded = MarshalJSON(results) })
+	if allocations != 1 || !bytes.Contains(encoded, []byte(`{"target":"metric.\"quoted\"","datapoints":[[null,1700000000]`)) {
+		t.Fatalf("JSON response used %g allocations for %d bytes, want one allocation and the encoded second series", allocations, len(encoded))
+	}
+}
+
 func TestJSONResponse(t *testing.T) {
 
 	tests := []struct {

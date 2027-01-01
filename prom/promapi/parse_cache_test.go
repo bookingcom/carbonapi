@@ -224,7 +224,8 @@ func (p *countingQueryParser) ParseExpr(input string) (parser.Expr, error) {
 	return p.Parser.ParseExpr(input)
 }
 
-func TestStrictQueryParseCacheReuse(t *testing.T) {
+// Two strict queries for the same expression reuse one parse even when the evaluation grid changes.
+func TestPerfStrictQueryParseCacheReuse(t *testing.T) {
 	plain := FrontendOptions{Engine: "strict"}
 	cached := FrontendOptions{Engine: "strict", ParseCache: ParseCacheOptions{MaxEntries: 32, MaxBytes: 1 << 20}}
 	for _, route := range []struct {

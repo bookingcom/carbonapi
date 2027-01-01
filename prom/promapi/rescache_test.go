@@ -429,7 +429,8 @@ func TestResultsCacheCancellationAndCoalescedSplits(t *testing.T) {
 	})
 }
 
-func TestResultsCacheOwnsAndBoundsEntries(t *testing.T) {
+// The Prometheus results cache retains at most 8 KiB after 100 distinct inserts into an 8 KiB cache.
+func TestPerfResultsCacheOwnsAndBoundsEntries(t *testing.T) {
 	c := newResultsCache(ResultsCacheOptions{MaxSizeBytes: 8192, TTL: time.Minute})
 	now := time.Unix(100, 0)
 	c.now = func() time.Time { return now }

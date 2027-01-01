@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/bookingcom/carbonapi/pkg/cache"
@@ -25,7 +26,108 @@ import (
 	"go.uber.org/zap"
 )
 
-func TestStableGroupsRealDriverParityAndBoundedProgress(t *testing.T) {
+type fixedFindCache struct {
+	cache.NullCache
+	response []byte
+}
+
+func (cached fixedFindCache) Get(string) ([]byte, error) { return cached.response, nil }
+
+// Graphite render globs incur no preflight find in passthrough mode or on a cache hit below 100 matches, and one find on a cache hit at 100 matches.
+func TestPerfRenderGlobFindBudget(t *testing.T) {
+	const glob = "metric.*"
+	makeResponse := func(count int) []byte {
+		t.Helper()
+		matches := types.Matches{Name: glob}
+		for index := range count {
+			matches.Matches = append(matches.Matches, types.Match{Path: fmt.Sprintf("metric.%d", index), IsLeaf: true})
+		}
+		response, err := wire.FindEncoder(matches)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response
+	}
+	largeResponse := makeResponse(100)
+	var calls atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path != "/metrics/find/" && request.URL.Path != "/metrics/find" {
+			http.NotFound(writer, request)
+			return
+		}
+		calls.Add(1)
+		writer.Header().Set("Content-Type", "application/x-protobuf")
+		_, _ = writer.Write(largeResponse)
+	}))
+	defer server.Close()
+	config := cfg.DefaultAPIConfig()
+	zipper := cfg.DefaultZipperConfig()
+	zipper.Backends = []string{server.URL}
+	logger := zap.NewNop()
+	app := &App{config: config, ms: newPrometheusMetrics(config), TopLevelDomainCache: expirecache.New(0)}
+	app.ZipperMetrics = NewZipperPrometheusMetrics(zipper)
+	var err error
+	app.Backends, err = InitBackends(zipper, app.ZipperMetrics, &app.ms, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(wantCalls int64, wantTargets int) {
+		t.Helper()
+		before := calls.Load()
+		targets, err := app.getRenderRequests(context.Background(), parser.MetricRequest{Metric: glob}, true, &carbonapipb.AccessLogDetails{}, logger)
+		if delta := calls.Load() - before; err != nil || delta != wantCalls || len(targets) != wantTargets {
+			t.Fatalf("preflight calls = %d, targets = %d, error = %v; want %d calls and %d targets", delta, len(targets), err, wantCalls, wantTargets)
+		}
+		if wantTargets == 1 && targets[0] != glob {
+			t.Fatalf("target = %q, want %q", targets[0], glob)
+		}
+	}
+	app.findCache = fixedFindCache{response: makeResponse(99)}
+	check(0, 1)
+	app.findCache = fixedFindCache{response: largeResponse}
+	check(1, 100)
+	app.config.ResolveGlobs = 0
+	check(0, 1)
+}
+
+// A Graphite expression referencing two distinct metrics and repeating one dispatches exactly two fetches before waiting.
+func TestPerfRenderExpressionDispatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const target = "sumSeries(a,b,a)"
+		expression, _, err := parser.ParseExpr(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		config := cfg.DefaultAPIConfig()
+		config.ResolveGlobs = 0
+		app := &App{config: config, ms: newPrometheusMetrics(config), fastQ: make(chan *RenderReq, 3)}
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			metrics := make(map[parser.MetricRequest][]*exprtypes.MetricData)
+			partial := false
+			_, _ = app.getTargetData(t.Context(), target, expression, metrics, false, 1, 4, &carbonapipb.AccessLogDetails{}, zap.NewNop(), &partial)
+		}()
+		synctest.Wait()
+		queued := len(app.fastQ)
+		paths := make(map[string]int)
+		for {
+			select {
+			case req := <-app.fastQ:
+				paths[req.Path]++
+				req.Results <- RenderResponse{error: types.ErrMetricsNotFound}
+			case <-done:
+				if queued != 2 || len(paths) != 2 || paths["a"] != 1 || paths["b"] != 1 {
+					t.Fatalf("%d requests queued before waiting, fetches by path: %v", queued, paths)
+				}
+				return
+			}
+		}
+	})
+}
+
+// Stable Graphite batching reduces 41 backend render calls to 11 without changing cache keys across repeats.
+func TestPerfStableGroupsRealDriverParityAndBoundedProgress(t *testing.T) {
 	var calls atomic.Int64
 	var mu sync.Mutex
 	var keys []string

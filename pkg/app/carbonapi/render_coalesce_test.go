@@ -109,7 +109,8 @@ func coalescingCount(c prometheus.Counter) float64 {
 	return m.Counter.GetValue()
 }
 
-func TestRenderCoalesceConcurrentMissesAndLeaderCancellation(t *testing.T) {
+// Sixteen identical concurrent render cache misses make one backend fetch.
+func TestPerfRenderCoalesceConcurrentMissesAndLeaderCancellation(t *testing.T) {
 	for _, cancelLeader := range []bool{false, true} {
 		t.Run(map[bool]string{false: "success", true: "cancel leader"}[cancelLeader], func(t *testing.T) {
 			var calls atomic.Int64

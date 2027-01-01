@@ -11,6 +11,29 @@ import (
 	"github.com/google/go-cmp/cmp"
 )
 
+// Aggregating eight aligned 1,440-point Graphite series uses at most 16 heap allocations.
+func TestPerfAggregateAlignedSeriesAllocations(t *testing.T) {
+	series := make([]*types.MetricData, 8)
+	for index := range series {
+		series[index] = types.MakeMetricData("metric", make([]float64, 1_440), 60, 120)
+	}
+	sum := func(values []float64) (float64, bool) {
+		var total float64
+		for _, value := range values {
+			total += value
+		}
+		return total, false
+	}
+	if got := testing.AllocsPerRun(10, func() {
+		result, err := AggregateSeries("sum", series, false, false, sum)
+		if err != nil || len(result) != 1 || len(result[0].Values) != 1_440 {
+			t.Fatalf("unexpected aggregate: %v, %v", result, err)
+		}
+	}); got > 16 {
+		t.Errorf("aligned aggregation allocated %.0f times, want at most 16", got)
+	}
+}
+
 func TestNormalize(t *testing.T) {
 	now32 := int32(time.Now().Unix())
 	input := []struct {
