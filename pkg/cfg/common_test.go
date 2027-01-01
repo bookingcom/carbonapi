@@ -74,6 +74,7 @@ monitoring:
 		t.Fatal(err)
 	}
 
+	defaults := DefaultCommonConfig()
 	expected := Common{
 		Listen: ":8000",
 		Backends: []string{
@@ -86,15 +87,15 @@ monitoring:
 			Global:           20 * time.Second,
 			AfterStarted:     15 * time.Second,
 			Connect:          200 * time.Millisecond,
-			ConnectRetry:     10 * time.Second,
-			SlowReplicaGrace: time.Second,
+			ConnectRetry:     defaults.Timeouts.ConnectRetry,
+			SlowReplicaGrace: defaults.Timeouts.SlowReplicaGrace,
 		},
 		ConcurrencyLimitPerServer: 2048,
 		KeepAliveInterval:         30 * time.Second,
 		MaxIdleConnsPerHost:       1024,
 		IdleConnTimeout:           2 * time.Minute,
 
-		ExpireDelaySec:             600,
+		ExpireDelaySec:             defaults.ExpireDelaySec,
 		GraphiteWeb09Compatibility: true,
 
 		Buckets: 10,
@@ -238,6 +239,7 @@ monitoring:
 		t.Fatal(err)
 	}
 
+	defaults := DefaultCommonConfig()
 	expected := Common{
 		Listen: ":8000",
 		BackendsByCluster: []Cluster{
@@ -267,15 +269,15 @@ monitoring:
 			Global:           20 * time.Second,
 			AfterStarted:     15 * time.Second,
 			Connect:          200 * time.Millisecond,
-			ConnectRetry:     10 * time.Second,
-			SlowReplicaGrace: time.Second,
+			ConnectRetry:     defaults.Timeouts.ConnectRetry,
+			SlowReplicaGrace: defaults.Timeouts.SlowReplicaGrace,
 		},
 		ConcurrencyLimitPerServer: 2048,
 		KeepAliveInterval:         30 * time.Second,
 		MaxIdleConnsPerHost:       1024,
-		IdleConnTimeout:           90 * time.Second,
+		IdleConnTimeout:           defaults.IdleConnTimeout,
 
-		ExpireDelaySec:             600,
+		ExpireDelaySec:             defaults.ExpireDelaySec,
 		GraphiteWeb09Compatibility: true,
 
 		Buckets: 10,
@@ -452,6 +454,7 @@ monitoring:
 		t.Fatal(err)
 	}
 
+	defaults := DefaultCommonConfig()
 	expected := Common{
 		Listen: ":8000",
 		BackendsByDC: []DC{
@@ -515,15 +518,15 @@ monitoring:
 			Global:           20 * time.Second,
 			AfterStarted:     15 * time.Second,
 			Connect:          200 * time.Millisecond,
-			ConnectRetry:     10 * time.Second,
-			SlowReplicaGrace: time.Second,
+			ConnectRetry:     defaults.Timeouts.ConnectRetry,
+			SlowReplicaGrace: defaults.Timeouts.SlowReplicaGrace,
 		},
 		ConcurrencyLimitPerServer: 2048,
 		KeepAliveInterval:         30 * time.Second,
 		MaxIdleConnsPerHost:       1024,
-		IdleConnTimeout:           90 * time.Second,
+		IdleConnTimeout:           defaults.IdleConnTimeout,
 
-		ExpireDelaySec:             600,
+		ExpireDelaySec:             defaults.ExpireDelaySec,
 		GraphiteWeb09Compatibility: true,
 
 		Buckets: 10,

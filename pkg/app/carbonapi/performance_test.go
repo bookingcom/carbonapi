@@ -4,15 +4,19 @@ import (
 	"bytes"
 	"compress/gzip"
 	"go/ast"
+	"go/constant"
 	"go/format"
 	goparser "go/parser"
 	"go/token"
+	gotypes "go/types"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/bookingcom/carbonapi/pkg/blocker"
 	"github.com/bookingcom/carbonapi/pkg/carbonapipb"
@@ -97,7 +101,7 @@ func perfFindResponse(t *testing.T, query string) []byte {
 	return response
 }
 
-// The public Graphite HTTP write timeout is twice the global timeout, and the internal profiling listener uses 60 seconds.
+// The public Graphite HTTP write deadline leaves time to send a response after the request deadline, and the internal listener allows at least 30 seconds for profiling.
 func TestPerfHTTPWriteTimeouts(t *testing.T) {
 	files := token.NewFileSet()
 	app, err := goparser.ParseFile(files, "app.go", nil, goparser.SkipObjectResolution)
@@ -145,10 +149,39 @@ func TestPerfHTTPWriteTimeouts(t *testing.T) {
 		}
 		return false
 	})
-	want := []string{"app.config.Timeouts.Global * 2", "time.Minute"}
-	if !slices.Equal(timeouts, want) {
-		t.Fatalf("public and internal HTTP WriteTimeout = %v, want %v", timeouts, want)
+	if len(timeouts) != 2 {
+		t.Fatalf("found %d write deadlines, want one each for the public and profiling listeners", len(timeouts))
 	}
+	for _, global := range []time.Duration{time.Second, cfg.DefaultAPIConfig().Timeouts.Global, time.Minute} {
+		if got := perfWriteTimeout(t, timeouts[0], global); got <= global {
+			t.Errorf("public write deadline = %v for a %v request deadline, want write deadline to outlast the request", got, global)
+		}
+	}
+	if got := perfWriteTimeout(t, timeouts[1], cfg.DefaultAPIConfig().Timeouts.Global); got < 30*time.Second {
+		t.Errorf("profiling write deadline = %v, want at least 30s", got)
+	}
+}
+
+func perfWriteTimeout(t *testing.T, expression string, global time.Duration) time.Duration {
+	t.Helper()
+	file := token.NewFileSet()
+	bindings := gotypes.NewPackage("deadlines", "deadlines")
+	clock := gotypes.NewPackage("time", "time")
+	for name, duration := range map[string]time.Duration{"Millisecond": time.Millisecond, "Second": time.Second, "Minute": time.Minute} {
+		clock.Scope().Insert(gotypes.NewConst(token.NoPos, clock, name, gotypes.Typ[gotypes.Int64], constant.MakeInt64(int64(duration))))
+	}
+	clock.MarkComplete()
+	bindings.Scope().Insert(gotypes.NewPkgName(token.NoPos, bindings, "time", clock))
+	bindings.Scope().Insert(gotypes.NewConst(token.NoPos, bindings, "requestDeadline", gotypes.Typ[gotypes.Int64], constant.MakeInt64(int64(global))))
+	value, err := gotypes.Eval(file, bindings, token.NoPos, strings.ReplaceAll(expression, "app.config.Timeouts.Global", "requestDeadline"))
+	if err != nil || value.Value == nil {
+		t.Fatalf("cannot evaluate write deadline %q: %v", expression, err)
+	}
+	duration, ok := constant.Int64Val(constant.ToInt(value.Value))
+	if !ok {
+		t.Fatalf("write deadline %q does not fit in a duration", expression)
+	}
+	return time.Duration(duration)
 }
 
 // A public Graphite Find response uses one gzip encoding when requested and zero without compression negotiation.

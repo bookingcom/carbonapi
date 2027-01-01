@@ -56,6 +56,7 @@ loggerConfig:
 		t.Fatal(err)
 	}
 
+	defaults := DefaultAPIConfig()
 	expected := API{
 		Zipper: Zipper{
 			Common: Common{
@@ -69,13 +70,13 @@ loggerConfig:
 					Global:           10 * time.Minute,
 					AfterStarted:     10 * time.Minute,
 					Connect:          200 * time.Millisecond,
-					ConnectRetry:     10 * time.Second,
-					SlowReplicaGrace: time.Second,
+					ConnectRetry:     defaults.Timeouts.ConnectRetry,
+					SlowReplicaGrace: defaults.Timeouts.SlowReplicaGrace,
 				},
 				ConcurrencyLimitPerServer: 1024,
 				KeepAliveInterval:         30 * time.Second,
 				MaxIdleConnsPerHost:       512,
-				IdleConnTimeout:           90 * time.Second,
+				IdleConnTimeout:           defaults.IdleConnTimeout,
 
 				ExpireDelaySec:             0,
 				GraphiteWeb09Compatibility: false,
@@ -159,6 +160,7 @@ loggerConfig:
 		t.Fatal(err)
 	}
 
+	defaults := DefaultAPIConfig()
 	expected := API{
 		Zipper: Zipper{
 			Common: Common{
@@ -172,13 +174,13 @@ loggerConfig:
 					Global:           10 * time.Minute,
 					AfterStarted:     10 * time.Minute,
 					Connect:          200 * time.Millisecond,
-					ConnectRetry:     10 * time.Second,
-					SlowReplicaGrace: time.Second,
+					ConnectRetry:     defaults.Timeouts.ConnectRetry,
+					SlowReplicaGrace: defaults.Timeouts.SlowReplicaGrace,
 				},
 				ConcurrencyLimitPerServer: 1024,
 				KeepAliveInterval:         30 * time.Second,
 				MaxIdleConnsPerHost:       1024,
-				IdleConnTimeout:           90 * time.Second,
+				IdleConnTimeout:           defaults.IdleConnTimeout,
 
 				ExpireDelaySec:             0,
 				GraphiteWeb09Compatibility: false,

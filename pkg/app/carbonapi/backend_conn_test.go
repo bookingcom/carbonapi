@@ -17,8 +17,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// The Graphite HTTP backend selects the standard Go transport unless its synchronous transport flag is set to `1`.
-func TestPerfBackendHTTPTransportSelection(t *testing.T) {
+func TestBackendHTTPTransportSelection(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		value string
@@ -62,19 +61,38 @@ func TestPerfBackendHTTPTransportSelection(t *testing.T) {
 	}
 }
 
-// Alerts query the same stores every minute. Store connections must outlive
-// that gap, or every burst opens them again and a single slow connect drops a
-// series.
-func TestBackendIdleConnTimeoutDefaultSpansMinutelyBursts(t *testing.T) {
-	if d := cfg.DefaultZipperConfig().IdleConnTimeout; d <= time.Minute {
-		t.Fatalf("default idleConnTimeout %s does not span a 1m query interval", d)
+// Default Graphite reload prewarming prepares a burst of 32 connections per HTTP backend within a five-second startup budget and at most 256 concurrent dials, with dial deadlines inside startup and unused connections lasting through startup but no longer than ordinary idle connections.
+func TestPerfPrewarmStartupBudget(t *testing.T) {
+	server := httptest.NewServer(http.NotFoundHandler())
+	defer server.Close()
+	config := cfg.DefaultZipperConfig()
+	config.Backends = []string{server.URL}
+	config.ProtocolBackends = nil
+	config.BackendsByCluster = nil
+	config.BackendsByDC = nil
+	dialDeadline := max(config.Timeouts.Connect, prewarmDialTimeout)
+	if config.PrewarmTimeout <= 0 || config.PrewarmTimeout > 5*time.Second || dialDeadline <= 0 || dialDeadline > config.PrewarmTimeout {
+		t.Fatalf("prewarm dial = %v, startup = %v; want 0 < dial <= startup <= 5s", dialDeadline, config.PrewarmTimeout)
 	}
-}
-
-// Graphite reload prewarming uses at most 256 parallel dials, with a two-second dial timeout and a ten-second unused connection lifetime.
-func TestPerfPrewarmDialBudgets(t *testing.T) {
-	if prewarmParallel != 256 || prewarmDialTimeout != 2*time.Second || prewarmConnTTL != 10*time.Second {
-		t.Errorf("prewarm dials = %d, dial timeout = %v, lifetime = %v", prewarmParallel, prewarmDialTimeout, prewarmConnTTL)
+	if prewarmParallel <= 0 || prewarmParallel > 256 {
+		t.Errorf("prewarm dials in flight may reach %d, want a positive limit of at most 256", prewarmParallel)
+	}
+	if prewarmConnTTL < config.PrewarmTimeout || (config.IdleConnTimeout > 0 && prewarmConnTTL > config.IdleConnTimeout) {
+		t.Errorf("unused prewarm lifetime = %v, want at least the startup budget %v and no more than the idle deadline %v",
+			prewarmConnTTL, config.PrewarmTimeout, config.IdleConnTimeout)
+	}
+	warm := newWarmDialer(config)
+	prewarmBackends(config, warm, zap.NewNop())
+	ready := warm.Idle()
+	for range ready {
+		conn, err := warm.DialContext(t.Context(), "tcp", server.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+	}
+	if ready < 32 {
+		t.Fatalf("prewarm prepared %d connections, want at least 32 for the first burst", ready)
 	}
 }
 

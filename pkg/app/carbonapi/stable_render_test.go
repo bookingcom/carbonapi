@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"github.com/bookingcom/carbonapi/pkg/parser"
 	"github.com/bookingcom/carbonapi/pkg/types"
 	wire "github.com/bookingcom/carbonapi/pkg/types/encoding/carbonapi_v2"
+	"github.com/bookingcom/carbonapi/pkg/util"
 	"github.com/dgryski/go-expirecache"
 	"go.uber.org/zap"
 )
@@ -32,6 +34,116 @@ type fixedFindCache struct {
 }
 
 func (cached fixedFindCache) Get(string) ([]byte, error) { return cached.response, nil }
+
+// Without a batching opt-in, Graphite renders with different target sets reuse the store cache key of any shared literal target.
+func TestPerfDefaultRenderCacheLocality(t *testing.T) {
+	file, err := os.Open("../../../config/carbonapi.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	example, err := cfg.ParseAPIConfig(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, config := range map[string]cfg.API{"default": cfg.DefaultAPIConfig(), "example": example} {
+		t.Run(name, func(t *testing.T) {
+			for _, companion := range []string{"metric.a", "metric.b"} {
+				fast, slow := perfRenderDispatch(t, config, []string{"metric.shared", companion})
+				var shared int
+				for _, req := range append(fast, slow...) {
+					_, batchSize := util.RenderBatch(req.Ctx)
+					if req.Path == "metric.shared" && len(req.Paths) <= 1 && batchSize <= 1 {
+						shared++
+					}
+				}
+				if shared != 1 {
+					t.Errorf("render with %s dispatched the shared literal independently %d times, want once for store cache key reuse", companion, shared)
+				}
+			}
+		})
+	}
+}
+
+// Default Graphite render dispatch keeps a 100-metric expansion on the fast queue and isolates a 20,000-metric expansion on the slow queue.
+func TestPerfLargeRenderQueueIsolation(t *testing.T) {
+	for _, count := range []int{100, 20_000} {
+		paths := make([]string, count)
+		for index := range paths {
+			paths[index] = fmt.Sprintf("metric.%d", index)
+		}
+		fast, slow := perfRenderDispatch(t, cfg.DefaultAPIConfig(), paths)
+		wantFast, wantSlow := count, 0
+		if count > 100 {
+			wantFast, wantSlow = 0, count
+		}
+		if gotFast, gotSlow := perfQueuedTargets(fast), perfQueuedTargets(slow); gotFast != wantFast || gotSlow != wantSlow {
+			t.Errorf("%d metrics went to fast=%d slow=%d, want fast=%d slow=%d", count, gotFast, gotSlow, wantFast, wantSlow)
+		}
+	}
+}
+
+func perfQueuedTargets(requests []*RenderReq) int {
+	var count int
+	for _, req := range requests {
+		count += max(1, len(req.Paths))
+	}
+	return count
+}
+
+func perfRenderDispatch(t *testing.T, config cfg.API, paths []string) (fast, slow []*RenderReq) {
+	t.Helper()
+	const glob = "metric.*"
+	expression, _, err := parser.ParseExpr(glob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matches := types.Matches{Name: glob, Matches: make([]types.Match, 0, len(paths))}
+	for _, path := range paths {
+		matches.Matches = append(matches.Matches, types.Match{Path: path, IsLeaf: true})
+	}
+	body, err := wire.FindEncoder(matches)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("Content-Type", "application/x-protobuf")
+		_, _ = writer.Write(body)
+	}))
+	defer server.Close()
+	config.ResolveGlobs = 1
+	zipper := cfg.DefaultZipperConfig()
+	zipper.Backends = []string{server.URL}
+	logger := zap.NewNop()
+	app := &App{config: config, ms: newPrometheusMetrics(config), TopLevelDomainCache: expirecache.New(0),
+		findCache: cache.NullCache{}, stableRenderBatch: true, fastQ: make(chan *RenderReq, len(paths)), slowQ: make(chan *RenderReq, len(paths))}
+	app.ZipperMetrics = NewZipperPrometheusMetrics(zipper)
+	app.Backends, err = InitBackends(zipper, app.ZipperMetrics, &app.ms, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		metrics := make(map[parser.MetricRequest][]*exprtypes.MetricData)
+		partial := false
+		_, _ = app.getTargetData(t.Context(), glob, expression, metrics, false, 1, 4, &carbonapipb.AccessLogDetails{}, logger, &partial)
+	}()
+	for {
+		var req *RenderReq
+		select {
+		case req = <-app.fastQ:
+			fast = append(fast, req)
+		case req = <-app.slowQ:
+			slow = append(slow, req)
+		case <-done:
+			return fast, slow
+		}
+		for range max(1, len(req.Paths)) {
+			req.Results <- RenderResponse{error: types.ErrMetricsNotFound}
+		}
+	}
+}
 
 // Graphite render globs incur no preflight find in passthrough mode or on a cache hit below 100 matches, and one find on a cache hit at 100 matches.
 func TestPerfRenderGlobFindBudget(t *testing.T) {

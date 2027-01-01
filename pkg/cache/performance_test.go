@@ -2,23 +2,50 @@ package cache
 
 import (
 	"bufio"
-	"bytes"
 	"errors"
 	"go/ast"
-	"go/format"
 	"go/parser"
 	"go/token"
 	"io"
 	"net"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/bookingcom/carbonapi/pkg/cfg"
 	"github.com/bradfitz/gomemcache/memcache"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// The in-memory Graphite response cache starts one sampled expiry sweep every ten seconds.
+// Default Graphite response caching serves entries for at most a minute, adds at most 50 milliseconds per replicated cache lookup, and bounds each replica's connection time and idle pool to one second and 50 connections.
+func TestPerfResponseCacheBudgets(t *testing.T) {
+	settings := cfg.DefaultAPIConfig().Cache
+	if settings.DefaultTimeoutSec <= 0 || settings.DefaultTimeoutSec > 60 {
+		t.Errorf("response freshness budget = %ds, want (0, 60s]", settings.DefaultTimeoutSec)
+	}
+	metric := prometheus.CounterOpts{Name: "cache_operations_total"}
+	cache := NewReplicatedMemcached("test", settings.QueryTimeoutMs, settings.MemcachedTimeoutMs, settings.MemcachedMaxIdleConns,
+		prometheus.NewCounterVec(metric, []string{"operation"}),
+		prometheus.NewCounterVec(metric, []string{"operation", "status"}),
+		prometheus.NewCounter(metric), "127.0.0.1:11211").(*ReplicatedMemcached)
+	replica := cache.instances[0]
+	if replica.Timeout > time.Second || replica.MaxIdleConns > 50 {
+		t.Errorf("replica socket budget = %v, idle pool cap = %d; want at most 1s and 50 connections", replica.Timeout, replica.MaxIdleConns)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		defer close(release)
+		cache.instances[0] = memcache.NewFromSelector(blockedCacheReplica{release: release})
+		start := time.Now()
+		_, err := cache.Get("key")
+		if elapsed := time.Since(start); err == nil || elapsed <= 0 || elapsed > 50*time.Millisecond {
+			t.Errorf("hung cache lookup returned %v after %v, want a timeout within 50ms", err, elapsed)
+		}
+	})
+}
+
+// Each in-memory Graphite response cache uses one sampled expiry worker rather than scanning the whole cache under one lock.
 func TestPerfResponseCacheExpirySweep(t *testing.T) {
 	files := token.NewFileSet()
 	source, err := parser.ParseFile(files, "cache.go", nil, parser.SkipObjectResolution)
@@ -37,12 +64,9 @@ func TestPerfResponseCacheExpirySweep(t *testing.T) {
 				continue
 			}
 			sweeps++
-			var call bytes.Buffer
-			if err := format.Node(&call, files, worker.Call); err != nil {
-				t.Fatal(err)
-			}
-			if got := call.String(); got != "ec.ApproximateCleaner(10 * time.Second)" {
-				t.Errorf("expiry sweep = %s, want one approximate cleaner on a 10s interval", got)
+			method, ok := worker.Call.Fun.(*ast.SelectorExpr)
+			if !ok || method.Sel.Name != "ApproximateCleaner" {
+				t.Errorf("expiry worker at %s does not use sampled cleanup", files.Position(worker.Pos()))
 			}
 		}
 	}

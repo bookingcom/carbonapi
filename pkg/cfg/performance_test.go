@@ -4,109 +4,69 @@ import (
 	"os"
 	"testing"
 	"time"
-
-	"gopkg.in/yaml.v2"
+	"unsafe"
 )
 
-// Graphite renders default to a batch size of one to preserve store cache locality.
-func TestPerfRenderBatchDefault(t *testing.T) {
-	if got := DefaultAPIConfig().RenderBatchSize; got != 1 {
-		t.Errorf("default batch size = %d, want 1", got)
-	}
-	file, err := os.Open("../../config/carbonapi.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer file.Close()
-	var config struct {
-		RenderBatchSize int `yaml:"renderBatchSize"`
-	}
-	if err := yaml.NewDecoder(file).Decode(&config); err != nil {
-		t.Fatal(err)
-	}
-	if config.RenderBatchSize != 1 {
-		t.Errorf("example batch size = %d, want 1", config.RenderBatchSize)
+// Default Graphite routing entries survive a minute between queries, and cluster routes are refreshed no later than path routes expire.
+func TestPerfRoutingCacheLifetime(t *testing.T) {
+	config := DefaultZipperConfig()
+	path := time.Duration(config.ExpireDelaySec) * time.Second
+	cluster := time.Duration(config.InternalRoutingCache) * time.Second
+	if cluster <= time.Minute || path < cluster {
+		t.Errorf("routing lifetimes: cluster = %v, path = %v; want 1m < cluster <= path", cluster, path)
 	}
 }
 
-// Graphite defaults to a 600-second path cache expiry and a 300-second cluster routing cache expiry.
-func TestPerfRoutingCacheDefaults(t *testing.T) {
+// Default Graphite frontend and backend request deadlines are positive and no longer than ten seconds.
+func TestPerfGlobalTimeoutBudget(t *testing.T) {
+	for name, deadline := range map[string]time.Duration{
+		"frontend": DefaultAPIConfig().Timeouts.Global,
+		"backend":  DefaultZipperConfig().Timeouts.Global,
+	} {
+		if deadline <= 0 || deadline > 10*time.Second {
+			t.Errorf("%s request deadline = %v, want (0, 10s]", name, deadline)
+		}
+	}
+}
+
+// Default Graphite backend connection pools span the gap between minutely query bursts.
+func TestPerfIdlePoolSpansQueryBursts(t *testing.T) {
+	for name, config := range map[string]Zipper{"default": DefaultZipperConfig(), "example": perfZipperExample(t)} {
+		if got := config.IdleConnTimeout; got != 0 && got <= time.Minute {
+			t.Errorf("%s idle pool closes after %v, before the next minutely query burst", name, got)
+		}
+	}
+}
+
+// Default Graphite gRPC receive credit fits a 1 MiB response without replenishment, with a per-stream window no larger than the per-connection window and at most 4 MiB of initial credit per connection.
+func TestPerfGRPCReceiveCredit(t *testing.T) {
 	config := DefaultCommonConfig()
-	if config.ExpireDelaySec != 600 || config.InternalRoutingCache != 300 {
-		t.Errorf("default path and cluster expiry = %ds and %ds, want 600s and 300s",
-			config.ExpireDelaySec, config.InternalRoutingCache)
+	stream, connection := config.GrpcInitialWindowSize, config.GrpcInitialConnWindowSize
+	if stream < 1<<20 || stream > connection || connection > 4<<20 {
+		t.Errorf("initial gRPC credit: stream = %d, connection = %d; want 1 MiB <= stream <= connection <= 4 MiB", stream, connection)
 	}
 }
 
-// Graphite defaults to a 60-second response cache lifetime and replicated memcached budgets of 50 milliseconds per lookup, one second per connection, and 50 idle connections per replica.
-func TestPerfResponseCacheDefaults(t *testing.T) {
-	config := DefaultAPIConfig().Cache
-	if config.DefaultTimeoutSec != 60 || config.QueryTimeoutMs != 50 || config.MemcachedTimeoutMs != 1000 || config.MemcachedMaxIdleConns != 50 {
-		t.Errorf("default response cache settings = %+v", config)
-	}
-}
-
-// Graphite frontend and backend requests default to a ten-second global timeout.
-func TestPerfGlobalTimeoutDefault(t *testing.T) {
-	if got := DefaultAPIConfig().Timeouts.Global; got != 10*time.Second {
-		t.Errorf("frontend global timeout = %v, want 10s", got)
-	}
-	if got := DefaultZipperConfig().Timeouts.Global; got != 10*time.Second {
-		t.Errorf("backend global timeout = %v, want 10s", got)
-	}
-}
-
-// Graphite backend connections default to a 90-second idle timeout.
-func TestPerfIdleConnTimeoutDefault(t *testing.T) {
-	if got := DefaultCommonConfig().IdleConnTimeout; got != 90*time.Second {
-		t.Errorf("default idle timeout = %v, want 90s", got)
-	}
-	if got := perfZipperExample(t).IdleConnTimeout; got != 90*time.Second {
-		t.Errorf("example idle timeout = %v, want 90s", got)
-	}
-}
-
-// Graphite reloads default to warming 64 connections per HTTP backend within a five-second startup budget.
-func TestPerfPrewarmDefaults(t *testing.T) {
-	config := DefaultCommonConfig()
-	if config.PrewarmConnsPerBackend != 64 || config.PrewarmTimeout != 5*time.Second {
-		t.Errorf("default prewarm = %d connections in %v, want 64 in 5s", config.PrewarmConnsPerBackend, config.PrewarmTimeout)
-	}
-}
-
-// Graphite gRPC stream and connection flow-control windows both default to 4 MiB.
-func TestPerfGRPCWindowDefaults(t *testing.T) {
-	config := DefaultCommonConfig()
-	if config.GrpcInitialWindowSize != 4<<20 || config.GrpcInitialConnWindowSize != 4<<20 {
-		t.Errorf("gRPC stream and connection windows = %d and %d bytes", config.GrpcInitialWindowSize, config.GrpcInitialConnWindowSize)
-	}
-}
-
-// Graphite render dispatch defaults to four workers, 20,000 concurrent upstream requests, and 1,000,000 frontend and 100,000 backend queue slots.
-func TestPerfRenderDispatchDefaults(t *testing.T) {
+// Default Graphite render dispatch fits one full upstream concurrency window in either queue tier and uses at most 16 MiB of frontend queue slots.
+func TestPerfRenderDispatchHeadroom(t *testing.T) {
 	config := DefaultAPIConfig()
-	if config.ProcWorkers != 4 || config.MaxConcurrentUpstreamRequests != 20_000 || config.QueueSize != 1_000_000 {
-		t.Errorf("render dispatch workers = %d, concurrency = %d, queue = %d", config.ProcWorkers, config.MaxConcurrentUpstreamRequests, config.QueueSize)
+	backendSlots := DefaultCommonConfig().BackendQueueSize
+	upstream := config.MaxConcurrentUpstreamRequests
+	if config.ProcWorkers <= 0 || upstream <= 0 || upstream > config.QueueSize || upstream > backendSlots {
+		t.Errorf("render dispatch has %d workers, %d upstream requests, and %d frontend / %d backend slots; want positive workers and room for one upstream window in each tier",
+			config.ProcWorkers, upstream, config.QueueSize, backendSlots)
 	}
-	if slots := DefaultCommonConfig().BackendQueueSize; slots != 100_000 {
-		t.Errorf("backend queue size = %d, want 100000", slots)
-	}
-}
-
-// Graphite render dispatch defaults to a slow queue threshold of more than 10,000 metrics.
-func TestPerfLargeRequestThreshold(t *testing.T) {
-	if threshold := DefaultAPIConfig().LargeReqSize; threshold != 10_000 {
-		t.Errorf("slow queue threshold = %d, want 10000", threshold)
+	if bytes := 2 * int64(config.QueueSize) * int64(unsafe.Sizeof(uintptr(0))); bytes > 16<<20 {
+		t.Errorf("frontend dispatch queues reserve %d bytes, want at most 16 MiB", bytes)
 	}
 }
 
-// Graphite renders default to a one-second grace period for a slow replica group after the other groups cover it.
-func TestPerfSlowReplicaGraceDefault(t *testing.T) {
-	if got := DefaultCommonConfig().Timeouts.SlowReplicaGrace; got != time.Second {
-		t.Errorf("default slow replica grace = %v, want 1s", got)
-	}
-	if got := perfZipperExample(t).Timeouts.SlowReplicaGrace; got != time.Second {
-		t.Errorf("example slow replica grace = %v, want 1s", got)
+// Default Graphite rendering spends at most one second waiting for a slow replica once the other groups cover it.
+func TestPerfSlowReplicaWaitBudget(t *testing.T) {
+	for name, config := range map[string]Zipper{"default": DefaultZipperConfig(), "example": perfZipperExample(t)} {
+		if wait := config.Timeouts.SlowReplicaGrace; wait <= 0 || wait > time.Second {
+			t.Errorf("%s covered replica grace = %v, want (0, 1s]; zero disables the cutoff", name, wait)
+		}
 	}
 }
 

@@ -1,6 +1,6 @@
 # Performance spec
 
-These rules guard the request cost and tuned defaults of the Graphite and Prometheus frontends. Changes to a rule or its budget need a Before / After table in the pull request description. The test fixtures are regression budgets, not production latency or sizing promises.
+These rules guard the request cost and resource budgets of the Graphite and Prometheus frontends. They describe what a fix buys, so a retune that keeps the budget or invariant should still pass. Changes to a rule or its budget need a Before / After table in the pull request description. The test fixtures are regression budgets, not production latency or sizing promises.
 
 ## Graphite routing and batching
 
@@ -9,7 +9,7 @@ These rules guard the request cost and tuned defaults of the Graphite and Promet
 - A recovered replica rejoins a hot literal route within one cache expiry.
 - Filtering 16 cached Graphite backends by namespace allocates at most one result slice.
 - Sixteen identical concurrent render cache misses make one backend fetch.
-- Graphite renders default to a batch size of one to preserve store cache locality.
+- Without a batching opt-in, Graphite renders with different target sets reuse the store cache key of any shared literal target.
 - An opted-in backend render batch with two available metric slots collects at most two matching metrics.
 - Opted-in Graphite batching caps render URLs at 8 KiB.
 - Stable Graphite batching reduces 41 backend render calls to 11 without changing cache keys across repeats.
@@ -18,36 +18,34 @@ These rules guard the request cost and tuned defaults of the Graphite and Promet
 - A Graphite expression referencing two distinct metrics and repeating one dispatches exactly two fetches before waiting.
 - A Graphite Find or Info across three backends dispatches all three requests before waiting for any reply.
 - A Graphite render across three backends dispatches all three requests before waiting for any reply.
-- Graphite render dispatch defaults to four workers, 20,000 concurrent upstream requests, and 1,000,000 frontend and 100,000 backend queue slots.
-- Graphite render dispatch defaults to a slow queue threshold of more than 10,000 metrics.
+- Default Graphite render dispatch fits one full upstream concurrency window in either queue tier and uses at most 16 MiB of frontend queue slots.
+- Default Graphite render dispatch keeps a 100-metric expansion on the fast queue and isolates a 20,000-metric expansion on the slow queue.
 - With renders of priority 9,999 and 10,000 queued, the backend takes the smaller render first.
 - An empty backend queue with a limit of 100,000 requests allocates zero request slots.
-- Graphite defaults to a 600-second path cache expiry and a 300-second cluster routing cache expiry.
-- Graphite defaults to a 60-second response cache lifetime and replicated memcached budgets of 50 milliseconds per lookup, one second per connection, and 50 idle connections per replica.
+- Default Graphite routing entries survive a minute between queries, and cluster routes are refreshed no later than path routes expire.
+- Default Graphite response caching serves entries for at most a minute, adds at most 50 milliseconds per replicated cache lookup, and bounds each replica's connection time and idle pool to one second and 50 connections.
 - Replicated memcached returns the first valid miss without waiting for a second replica to answer.
-- The in-memory Graphite response cache starts one sampled expiry sweep every ten seconds.
+- Each in-memory Graphite response cache uses one sampled expiry worker rather than scanning the whole cache under one lock.
 
 ## Graphite backend connections
 
-- The Graphite HTTP backend selects the standard Go transport unless its synchronous transport flag is set to `1`.
-- Graphite backend connections default to a 90-second idle timeout.
-- Graphite gRPC stream and connection flow-control windows both default to 4 MiB.
-- Graphite reloads default to warming 64 connections per HTTP backend within a five-second startup budget.
-- Graphite reload prewarming uses at most 256 parallel dials, with a two-second dial timeout and a ten-second unused connection lifetime.
+- Default Graphite backend connection pools span the gap between minutely query bursts.
+- Default Graphite gRPC receive credit fits a 1 MiB response without replenishment, with a per-stream window no larger than the per-connection window and at most 4 MiB of initial credit per connection.
+- Default Graphite reload prewarming prepares a burst of 32 connections per HTTP backend within a five-second startup budget and at most 256 concurrent dials, with dial deadlines inside startup and unused connections lasting through startup but no longer than ordinary idle connections.
 - Three renders using three warmed backend connections open zero additional connections.
 - Ten sequential reads through the opt-in synchronous HTTP transport reuse one backend connection.
-- Graphite renders default to a ten-second connection retry window with backoff from 250 milliseconds to two seconds.
+- Under the default Graphite retry policy, a store that refuses connections for one second recovers within three seconds, and a store that stays down takes at most ten seconds and ten connection attempts.
 - A refused render backend makes zero retries when another replica group answers with data.
 - A refused render backend makes zero retries when all other replica groups in its cluster answer not found.
 - A refused cluster makes zero retries when another cluster returns the requested literal.
 - One unavailable cached Graphite store can fall back to an omitted replica within a one-second request budget.
-- Graphite renders default to a one-second grace period for a slow replica group after the other groups cover it.
+- Default Graphite rendering spends at most one second waiting for a slow replica once the other groups cover it.
 - Three renders cut a covered slow store after its 100-millisecond grace in the stalled-replica fixture.
 
 ## Graphite HTTP frontend
 
-- Graphite frontend and backend requests default to a ten-second global timeout.
-- The public Graphite HTTP write timeout is twice the global timeout, and the internal profiling listener uses 60 seconds.
+- Default Graphite frontend and backend request deadlines are positive and no longer than ten seconds.
+- The public Graphite HTTP write deadline leaves time to send a response after the request deadline, and the internal listener allows at least 30 seconds for profiling.
 - A public Graphite Find response uses one gzip encoding when requested and zero without compression negotiation.
 
 ## Graphite allocation and encoding budgets
@@ -63,9 +61,8 @@ These rules guard the request cost and tuned defaults of the Graphite and Promet
 - All three Graphite gRPC fetch methods request gzip compression.
 - A buffered gzip response with 300,000 decoded bytes supplies a 300,000-byte allocation hint.
 - Graphite stages at most 64 KiB of compressed gzip input and reuses response buffers up to 16 MiB.
-- Graphite HTTP backends enable all three render optimizations by default: streaming decode, native gzip when built in, and packed points.
+- A default Graphite HTTP render of the 1,440-point sparse gzip fixture retains no dense point arrays while waiting for replica merge.
 - The packed representation of the 1,440-point sparse replica fixture retains at most 1,080 bytes.
-- The stock Graphite build enables the zlib-ng gzip decoder with the `zlibng` build tag.
 
 ## Graphite expression evaluation
 
@@ -75,7 +72,7 @@ These rules guard the request cost and tuned defaults of the Graphite and Promet
 ## Prometheus query execution
 
 - Two strict queries for the same expression reuse one parse even when the evaluation grid changes.
-- The strict Prometheus reader defaults to a parse cache of 1,024 expressions and 8 MiB.
+- The strict Prometheus reader enables parse reuse by default with room for at most 1,024 expressions and an 8 MiB estimated memory budget.
 - The Prometheus results cache retains at most 8 KiB after 100 distinct inserts into an 8 KiB cache.
 - In-process Select exposes float samples without allocating a second sample slice.
 - Strict queries over in-process history open an owned iterator and offer eligible grouped counter ranges on the first Select without HTTP.
@@ -92,13 +89,12 @@ These rules guard the request cost and tuned defaults of the Graphite and Promet
 
 ## Prometheus reader profiles
 
-- The sealed reader profile uses four Select workers, a 400-second query timeout, zero range splitting, and 128 MiB and 32 MiB block and postings caches.
-- The sealed reader profile caps fetched series at 200,000 and sets both evaluator sample and estimated memory ceilings to zero.
+- The sealed reader profile evaluates a range without splitting it, limits evaluation time to 400 seconds and Select fan-out to four concurrent workers, and budgets at most 160 MiB for block and postings caches combined.
+- The sealed reader profile bounds source reads to at most 200,000 series without applying a second sample or estimated memory ceiling during evaluation.
 - The sealed and HTTPS backend profiles budget 2.5 GiB for resident labels.
-- The mounted history profile uses four Select workers, 16 cache shards, a two-minute query timeout, and 24-hour range extents.
-- The mounted history profile polls every 15 minutes with a one-hour index age limit, a two-hour deletion delay, and a 12-minute startup timeout.
-- The mounted history profile sets lookup, header, page, disk page, and index sections caches to 128 MiB, 1 GiB, 512 MiB, 8 GiB, and 96 GiB respectively.
-- The HTTPS groups profile uses four Select workers, a two-minute query timeout, 24-hour range extents, and a 512 MiB decoded response ceiling.
-- The mounted history and HTTPS groups profiles admit 16 active and 48 queued queries.
+- The mounted history and HTTPS groups profiles limit queries to two minutes and Select fan-out to four concurrent workers, keep range extents within UTC days, and provide at least one cache shard per worker for mounted history or cap decoded responses at 512 MiB for HTTPS.
+- The mounted history profile budgets at least four refresh opportunities before an index ages out, keeps deletion visibility longer than that age limit, and bounds startup to one refresh interval.
+- The mounted history profile budgets at most 640 MiB of RAM and 105 GiB of disk cache per mount.
+- The mounted history and HTTPS groups profiles cap active queries at 16 and the total of active and queued queries at 64.
 - The in-process reader gives Go 70% of an explicit backend memory budget when `GOMEMLIMIT` is unset.
-- Prometheus backend readiness polls every five seconds and configured tenant probes default to 30 seconds, both with two-second timeouts.
+- A hung default Prometheus readiness probe occupies at most two seconds and no more than half of its check cycle, with a new check starting within ten seconds for a backend or one minute for a tenant.

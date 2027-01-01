@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	bnet "github.com/bookingcom/carbonapi/pkg/backend/net"
@@ -99,14 +100,52 @@ func fetchBoth(t *testing.T, ctx context.Context, backends []Backend, path strin
 	}
 }
 
-// Graphite renders default to a ten-second connection retry window with backoff from 250 milliseconds to two seconds.
-func TestPerfConnectRetryDefaults(t *testing.T) {
+// Under the default Graphite retry policy, a store that refuses connections for one second recovers within three seconds, and a store that stays down takes at most ten seconds and ten connection attempts.
+func TestPerfConnectRetryBudget(t *testing.T) {
 	previous := connectRetry.Load()
 	t.Cleanup(func() { connectRetry.Store(previous) })
 	SetConnectRetry(ConnectRetry{Window: cfg.DefaultCommonConfig().Timeouts.ConnectRetry})
-	got := connectRetry.Load()
-	if got.Window != 10*time.Second || got.InitialDelay != 250*time.Millisecond || got.MaxDelay != 2*time.Second {
-		t.Errorf("retry window = %v, backoff = %v to %v", got.Window, got.InitialDelay, got.MaxDelay)
+	for _, recovery := range []time.Duration{time.Second, time.Hour} {
+		synctest.Test(t, func(t *testing.T) {
+			start := time.Now()
+			requests := make(chan *renderReq, 1)
+			store := coalesceBackend(func(_ context.Context, request types.RenderRequest) ([]types.Metric, error) {
+				if time.Since(start) < recovery {
+					return nil, refusedDial
+				}
+				return coalesceMetrics(request.Targets), nil
+			}, 1)
+			store.fastRenderQ = &requestQueue[*renderReq]{direct: requests}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			attempts := 0
+			go func() {
+				for {
+					select {
+					case req := <-requests:
+						attempts++
+						metrics, err := store.Render(req.Ctx, req.RenderRequest)
+						if err != nil {
+							req.Errors <- store.renderError(err)
+						} else {
+							req.Results <- metrics
+						}
+					case <-ctx.Done():
+						return
+					}
+				}
+			}()
+			metrics, _, errs := Renders(ctx, []Backend{store}, types.NewRenderRequest([]string{"metric"}, 1, 4), cfg.RenderReplicaMismatchConfig{}, zap.NewNop())
+			synctest.Wait()
+			elapsed := time.Since(start)
+			if recovery == time.Second {
+				if len(metrics) != 1 || len(errs) != 0 || elapsed > 3*time.Second {
+					t.Errorf("one-second outage yielded %d metrics and %v after %v, want recovery within 3s", len(metrics), errs, elapsed)
+				}
+			} else if len(errs) == 0 || elapsed > 10*time.Second || attempts > 10 {
+				t.Errorf("persistent outage took %v and %d attempts (errors %v), want an error within 10s and at most 10 attempts", elapsed, attempts, errs)
+			}
+		})
 	}
 }
 

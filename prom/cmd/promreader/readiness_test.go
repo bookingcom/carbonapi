@@ -59,18 +59,53 @@ func TestReadinessProbeConfig(t *testing.T) {
 	}
 }
 
-// Prometheus backend readiness polls every five seconds and configured tenant probes default to 30 seconds, both with two-second timeouts.
-func TestPerfReadinessProbeIntervals(t *testing.T) {
+// A hung default Prometheus readiness probe occupies at most two seconds and no more than half of its check cycle, with a new check starting within ten seconds for a backend or one minute for a tenant.
+func TestPerfReadinessProbeBudget(t *testing.T) {
 	const yaml = "listen: '127.0.0.1:0'\nprometheus:\n  allowed_tenants: [example.team]\nreadiness_probe: {tenant: example.team, query: up}\n"
 	config, err := loadConfig(writeConfig(t, t.TempDir(), "reader.yaml", yaml))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if backendCheckInterval != 5*time.Second || backendCheckTimeout != 2*time.Second {
-		t.Errorf("backend readiness interval = %v, timeout = %v", backendCheckInterval, backendCheckTimeout)
+	if len(config.ReadinessProbes) != 1 {
+		t.Fatal("expected one tenant readiness probe in the rendered config")
 	}
-	if len(config.ReadinessProbes) != 1 || config.ReadinessProbes[0].Interval != 30*time.Second || config.ReadinessProbes[0].Timeout != 2*time.Second {
-		t.Errorf("default tenant readiness probes = %+v", config.ReadinessProbes)
+	probe := config.ReadinessProbes[0]
+	for _, check := range []struct {
+		name                     string
+		interval, timeout, cycle time.Duration
+	}{
+		{"backend", backendCheckInterval, backendCheckTimeout, 10 * time.Second},
+		{"tenant", probe.Interval, probe.Timeout, time.Minute},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				starts := make(chan time.Time)
+				finishes := make(chan time.Time)
+				var status atomic.Uint32
+				go pollReadiness(ctx, check.interval, check.timeout, func(attempt context.Context) bool {
+					select {
+					case starts <- time.Now():
+					case <-ctx.Done():
+						return false
+					}
+					<-attempt.Done()
+					select {
+					case finishes <- time.Now():
+					case <-ctx.Done():
+					}
+					return false
+				}, &status)
+				start := <-starts
+				busy := (<-finishes).Sub(start)
+				cycle := (<-starts).Sub(start)
+				if busy <= 0 || busy > 2*time.Second || busy > cycle-busy || cycle > check.cycle || status.Load() != uint32(readinessTimedOut) {
+					t.Errorf("hung %s probe occupied %v of a %v cycle (status %d); want a timeout in (0, 2s], at most half the cycle, and a cycle of at most %v",
+						check.name, busy, cycle, status.Load(), check.cycle)
+				}
+			})
+		})
 	}
 }
 
