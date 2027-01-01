@@ -2,12 +2,13 @@ package carbonapi
 
 import (
 	"context"
-	"go.uber.org/zap"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"go.uber.org/zap"
 )
 
 func TestDirectRenderClientCancel(t *testing.T) {

@@ -2,8 +2,9 @@ package backend
 
 import (
 	"context"
-	"github.com/bookingcom/carbonapi/pkg/util"
 	"time"
+
+	"github.com/bookingcom/carbonapi/pkg/util"
 )
 
 // Bound queueing, first replies and connect retries together, leaving the
