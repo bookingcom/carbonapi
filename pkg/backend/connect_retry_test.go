@@ -99,6 +99,17 @@ func fetchBoth(t *testing.T, ctx context.Context, backends []Backend, path strin
 	}
 }
 
+// Graphite renders default to a ten-second connection retry window with backoff from 250 milliseconds to two seconds.
+func TestPerfConnectRetryDefaults(t *testing.T) {
+	previous := connectRetry.Load()
+	t.Cleanup(func() { connectRetry.Store(previous) })
+	SetConnectRetry(ConnectRetry{Window: cfg.DefaultCommonConfig().Timeouts.ConnectRetry})
+	got := connectRetry.Load()
+	if got.Window != 10*time.Second || got.InitialDelay != 250*time.Millisecond || got.MaxDelay != 2*time.Second {
+		t.Errorf("retry window = %v, backoff = %v to %v", got.Window, got.InitialDelay, got.MaxDelay)
+	}
+}
+
 func TestConnectRetryRefusedThenUp(t *testing.T) {
 	for _, grouped := range []bool{false, true} {
 		retries, recoveries := fastConnectRetry(t, 2*time.Second)
@@ -190,11 +201,13 @@ func TestConnectRetrySkipsAnsweredGroup(t *testing.T) {
 	}
 }
 
+// A refused render backend makes zero retries when another replica group answers with data.
+//
 // A store whose whole replica group is unreachable is not retried once another
 // DC's group of the same cluster returned data: the render returns at the
 // healthy groups' speed with their full data, and the refusal stays a plain
 // error that the required-fetch rule recovers from the other group's data.
-func TestConnectRetryCancelledByOtherGroup(t *testing.T) {
+func TestPerfConnectRetryCancelledByOtherGroup(t *testing.T) {
 	retries, _, cancels := fastConnectRetryCancels(t, 5*time.Second)
 	refused, _ := retryStoreIn("dc1", "cy", 1<<30, refusedDial, nil)
 	lhr, _ := retryStoreIn("dc3", "cy", 0, nil, nil)
@@ -255,7 +268,9 @@ func TestConnectRetryNotCancelledWithoutReplicaAnswer(t *testing.T) {
 	}
 }
 
-// The fe-112 canary: the refused store is the only member of one of its
+// A refused render backend makes zero retries when all other replica groups in its cluster answer not found.
+//
+// The canary: the refused store is the only member of one of its
 // cluster's replica groups, the other groups of that cluster answer not-found,
 // and the series lives in another cluster. Replicas of one cluster hold the
 // same names, so their not-found already tells what the refused store would
@@ -263,7 +278,7 @@ func TestConnectRetryNotCancelledWithoutReplicaAnswer(t *testing.T) {
 // and the refusal counts as the cluster's not-found (renderGroupErrors). With a
 // second group of the cluster unreachable too, not every other group answered,
 // so both refusals stay plain connect errors.
-func TestConnectRetryCancelledByOtherGroupsNotFound(t *testing.T) {
+func TestPerfConnectRetryCancelledByOtherGroupsNotFound(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		dataCluster bool // a group of another cluster holds the series
@@ -560,7 +575,8 @@ func TestRenderUnreachableGroupClusterNotFound(t *testing.T) {
 	}
 }
 
-func TestConnectRetryOtherClusterLiteralCoverage(t *testing.T) {
+// A refused cluster makes zero retries when another cluster returns the requested literal.
+func TestPerfConnectRetryOtherClusterLiteralCoverage(t *testing.T) {
 	const window = 150 * time.Millisecond
 	for _, tc := range []struct {
 		name              string

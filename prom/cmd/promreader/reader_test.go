@@ -101,7 +101,8 @@ func TestReaderConfig(t *testing.T) {
 	}
 }
 
-func TestReaderParseCacheConfig(t *testing.T) {
+// The strict Prometheus reader defaults to a parse cache of 1,024 expressions and 8 MiB.
+func TestPerfReaderParseCacheConfig(t *testing.T) {
 	dir := t.TempDir()
 	const config = "listen: '127.0.0.1:0'\nprometheus:\n  allowed_tenants: [example.team]\n"
 	for _, tt := range []struct {

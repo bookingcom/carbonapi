@@ -14,7 +14,8 @@ import (
 	"time"
 )
 
-func TestSyncTransportReuseAndFraming(t *testing.T) {
+// Ten sequential reads through the opt-in synchronous HTTP transport reuse one backend connection.
+func TestPerfSyncTransportReuseAndFraming(t *testing.T) {
 	for _, chunked := range []bool{false, true} {
 		t.Run(fmt.Sprint(chunked), func(t *testing.T) {
 			var connections atomic.Int64

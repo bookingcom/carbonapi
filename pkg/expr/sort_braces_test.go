@@ -1,6 +1,9 @@
 package expr
 
 import (
+	"go/ast"
+	goparser "go/parser"
+	"go/token"
 	"math/rand"
 	"path/filepath"
 	"strconv"
@@ -9,6 +12,54 @@ import (
 
 	"github.com/bookingcom/carbonapi/pkg/expr/types"
 )
+
+// Ordering Graphite series by literal brace alternatives calls the filesystem glob matcher zero times.
+func TestPerfLiteralBraceMatcher(t *testing.T) {
+	source, err := goparser.ParseFile(token.NewFileSet(), "sort.go", nil, goparser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, declaration := range source.Decls {
+		ordering, ok := declaration.(*ast.FuncDecl)
+		if !ok || ordering.Name.Name != "sortByBraces" {
+			continue
+		}
+		var fallback ast.Node
+		for node := range ast.Preorder(ordering.Body) {
+			branch, ok := node.(*ast.IfStmt)
+			if !ok {
+				continue
+			}
+			condition, ok := branch.Cond.(*ast.Ident)
+			if ok && condition.Name == "literal" {
+				fallback = branch.Else
+			}
+		}
+		if fallback == nil || perfCountBraceGlobCalls(ordering.Body) != 1 || perfCountBraceGlobCalls(fallback) != 1 {
+			t.Fatal("sortByBraces must call filepath.Match only from the nonliteral branch")
+		}
+		return
+	}
+	t.Fatal("sortByBraces not found")
+}
+
+func perfCountBraceGlobCalls(root ast.Node) int {
+	calls := 0
+	for node := range ast.Preorder(root) {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		fn, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || fn.Sel.Name != "Match" {
+			continue
+		}
+		if packageName, ok := fn.X.(*ast.Ident); ok && packageName.Name == "filepath" {
+			calls++
+		}
+	}
+	return calls
+}
 
 // legacySortByBraces is the implementation before the literal fast path.
 func legacySortByBraces(metrics []*types.MetricData, part int, pattern string) {

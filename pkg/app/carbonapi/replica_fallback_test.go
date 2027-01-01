@@ -38,9 +38,8 @@ func (r *restartRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 	return r.transport.RoundTrip(req)
 }
 
-// Discovery remembers only A; B holds the same data but was omitted by the
-// routing cache. A's listener disappears after the render has started.
-func TestRenderCachedReplicaRefusesMidRequest(t *testing.T) {
+// One unavailable cached Graphite store can fall back to an omitted replica within a one-second request budget.
+func TestPerfRenderCachedReplicaRefusesMidRequest(t *testing.T) {
 	for _, failure := range []struct {
 		name string
 		err  error

@@ -11,9 +11,28 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bookingcom/carbonapi/pkg/util"
 )
 
-func TestPerformanceDefaultsAndIndependentOptOuts(t *testing.T) {
+// Building an uncompressed Graphite backend HTTP request with an existing request ID uses at most six heap allocations.
+func TestPerfBackendHTTPRequestAllocations(t *testing.T) {
+	ctx := util.WithUUID(t.Context())
+	address := &url.URL{Scheme: "http", Host: "example.test", Path: "/render"}
+	var req *http.Request
+	var err error
+	backend := NetBackend{}
+	allocations := testing.AllocsPerRun(20, func() { req, err = backend.request(ctx, address) })
+	if err != nil || req == nil || req.Context() != ctx || req.URL != address || req.Header.Get("X-CTX-CarbonAPI-UUID") != util.GetUUID(ctx) {
+		t.Fatalf("backend request lost its context, URL or request ID: %v", err)
+	}
+	if allocations > 6 {
+		t.Fatalf("backend request used %g allocations, want at most six", allocations)
+	}
+}
+
+// Graphite HTTP backends enable all three render optimizations by default: streaming decode, native gzip when built in, and packed points.
+func TestPerfRenderDefaultsAndIndependentOptOuts(t *testing.T) {
 	flags := []string{"CARBONAPI_STREAM_RENDER", "CARBONAPI_NATIVE_GZIP", "CARBONAPI_PACK_BACKEND_POINTS"}
 	for _, flag := range flags {
 		t.Setenv(flag, "")
@@ -341,6 +360,17 @@ func TestCarbonapiv2RenderEncoder(t *testing.T) {
 	got := vals["target"]
 	if len(got) != 2 || got[0] != "foo" || got[1] != "bar" {
 		t.Errorf("Bad target: got %v, expected %v", got, metrics)
+	}
+}
+
+// Encoding a Graphite render URL with two literal targets uses at most two heap allocations.
+func TestPerfRenderEncoderAllocations(t *testing.T) {
+	targets := []string{"service.api.requests", "service.worker.requests"}
+	var encoded url.URL
+	if got := testing.AllocsPerRun(25, func() {
+		carbonapiV2RenderEncoder(&encoded, 100, 200, targets)
+	}); got > 2 || encoded.RawQuery == "" {
+		t.Fatalf("render encoder allocated %.0f times and produced %q", got, encoded.RawQuery)
 	}
 }
 

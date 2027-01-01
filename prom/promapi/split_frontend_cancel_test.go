@@ -12,7 +12,8 @@ import (
 	"time"
 )
 
-func TestStrictFrontendRangeLaterRefusalCancelsBlockedExtent(t *testing.T) {
+// One refused strict range extent cancels its blocked peer and surfaces the refusal instead of the request timeout.
+func TestPerfStrictFrontendRangeLaterRefusalCancelsBlockedExtent(t *testing.T) {
 	const day = 86400000
 	earlyStarted := make(chan struct{})
 	var markEarly sync.Once

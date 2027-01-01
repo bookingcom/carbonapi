@@ -17,7 +17,8 @@ import (
 	"go.uber.org/zap"
 )
 
-func TestBackendHTTPTransportSelection(t *testing.T) {
+// The Graphite HTTP backend selects the standard Go transport unless its synchronous transport flag is set to `1`.
+func TestPerfBackendHTTPTransportSelection(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		value string
@@ -67,6 +68,13 @@ func TestBackendHTTPTransportSelection(t *testing.T) {
 func TestBackendIdleConnTimeoutDefaultSpansMinutelyBursts(t *testing.T) {
 	if d := cfg.DefaultZipperConfig().IdleConnTimeout; d <= time.Minute {
 		t.Fatalf("default idleConnTimeout %s does not span a 1m query interval", d)
+	}
+}
+
+// Graphite reload prewarming uses at most 256 parallel dials, with a two-second dial timeout and a ten-second unused connection lifetime.
+func TestPerfPrewarmDialBudgets(t *testing.T) {
+	if prewarmParallel != 256 || prewarmDialTimeout != 2*time.Second || prewarmConnTTL != 10*time.Second {
+		t.Errorf("prewarm dials = %d, dial timeout = %v, lifetime = %v", prewarmParallel, prewarmDialTimeout, prewarmConnTTL)
 	}
 }
 
@@ -127,9 +135,8 @@ func testBackendIdleConnTimeoutFromConfig(t *testing.T) {
 	}
 }
 
-// A reloaded process must take traffic with connections it dialed before
-// serving, not dial every store under full load.
-func TestBackendPrewarmServesFirstRendersWithoutDialing(t *testing.T) {
+// Three renders using three warmed backend connections open zero additional connections.
+func TestPerfBackendPrewarmServesFirstRendersWithoutDialing(t *testing.T) {
 	for _, value := range []string{"", "1"} {
 		t.Run("sync="+value, func(t *testing.T) {
 			t.Setenv("CARBONAPI_SYNC_BACKEND_HTTP", value)

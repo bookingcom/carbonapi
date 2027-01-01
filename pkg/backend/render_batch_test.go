@@ -73,7 +73,8 @@ func coalesceMetrics(paths []string) []types.Metric {
 	return ms
 }
 
-func TestCollectRenderBatchBoundsAndIdentity(t *testing.T) {
+// An opted-in backend render batch with two available metric slots collects at most two matching metrics.
+func TestPerfCollectRenderBatchBoundsAndIdentity(t *testing.T) {
 	ctx := util.WithRenderBatch(context.Background(), 4)
 	bUnsupported := coalesceBackend(nil, 4)
 	bUnsupported.BackendImpl = struct{ BackendImpl }{bUnsupported.BackendImpl}
@@ -134,6 +135,13 @@ func TestCollectRenderBatchBoundsAndIdentity(t *testing.T) {
 	}
 	if len(batch) != 2 || len(q.Encode()) > maxRenderBatchURLBytes-128 {
 		t.Fatal("encoded URL budget exceeded")
+	}
+}
+
+// Opted-in Graphite batching caps render URLs at 8 KiB.
+func TestPerfRenderBatchURLBudget(t *testing.T) {
+	if maxRenderBatchURLBytes != 8<<10 {
+		t.Errorf("render batch URL budget = %d bytes, want 8 KiB", maxRenderBatchURLBytes)
 	}
 }
 

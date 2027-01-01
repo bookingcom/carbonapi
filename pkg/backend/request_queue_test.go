@@ -7,7 +7,21 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/bookingcom/carbonapi/pkg/cfg"
 )
+
+// An empty backend queue with a limit of 100,000 requests allocates zero request slots.
+func TestPerfEmptyBackendQueueStorage(t *testing.T) {
+	limit := cfg.DefaultCommonConfig().BackendQueueSize
+	if limit != 100_000 {
+		t.Fatalf("backend queue limit = %d, want 100000", limit)
+	}
+	queue := newRequestQueue[*renderReq](limit)
+	if got := cap(queue.direct) + cap(queue.values); got != 0 {
+		t.Errorf("empty backend queue reserves %d request slots, want 0", got)
+	}
+}
 
 func TestRequestQueueMatchesChannel(t *testing.T) {
 	for _, capacity := range []int{1, 64, 65, 256, 1024, 100000} {

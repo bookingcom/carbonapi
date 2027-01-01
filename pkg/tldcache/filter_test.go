@@ -68,6 +68,25 @@ func addrsOf(bs []backend.Backend) []string {
 	return out
 }
 
+// Filtering 16 cached Graphite backends by namespace allocates at most one result slice.
+func TestPerfNamespaceFilterAllocations(t *testing.T) {
+	backends := make([]backend.Backend, 16)
+	pointers := make([]*backend.Backend, len(backends))
+	for index := range backends {
+		backends[index] = backend.Backend{BackendImpl: addrBackend{addr: fmt.Sprint(index)}}
+		pointers[index] = &backends[index]
+	}
+	cache := expirecache.New(0)
+	cache.Set("tlds", map[string][]*backend.Backend{"test": pointers}, 0, 600)
+	var result []backend.Backend
+	allocs := testing.AllocsPerRun(20, func() {
+		result = filterByTopLevelDomain(cache, backends, []string{"test"})
+	})
+	if allocs > 1 || len(result) != len(backends) {
+		t.Errorf("namespace filter allocated %v times and returned %d backends, want at most 1 allocation and 16 backends", allocs, len(result))
+	}
+}
+
 func TestFilterByTopLevelDomainMatchesLegacy(t *testing.T) {
 	rnd := rand.New(rand.NewSource(7))
 	for iter := 0; iter < 500; iter++ {

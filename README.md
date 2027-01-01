@@ -17,6 +17,8 @@ faster than requesting data from graphite-web.
 
 [Prometheus API and sealed reader](prom/README.md)
 
+See the [performance spec](docs/spec/performance.md) for regression budgets.
+
 ## DST-aligned comparisons
 
 `timeShift(metric, '7d', true, true)` enables the optional `alignDST` argument.

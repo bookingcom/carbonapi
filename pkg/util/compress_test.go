@@ -14,6 +14,30 @@ import (
 	"github.com/gorilla/handlers"
 )
 
+// A warm Graphite gzip or deflate response saves at least four allocations versus a fresh compressor.
+func TestPerfResponseCompressors(t *testing.T) {
+	body := []byte(`[{"target":"a","datapoints":[[1,2]]}]`)
+	inner := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(body)
+	})
+	for _, encoding := range []string{"gzip", "deflate"} {
+		t.Run(encoding, func(t *testing.T) {
+			fresh := handlers.CompressHandler(inner)
+			pooled := CompressHandler(inner)
+			baseline := testing.AllocsPerRun(10, func() { serve(fresh, encoding, "") })
+			best := baseline
+			for range 8 {
+				got := testing.AllocsPerRun(4, func() { serve(pooled, encoding, "") })
+				best = min(best, got)
+				if best <= baseline-4 {
+					return
+				}
+			}
+			t.Fatalf("warm %s allocated %.0f times, want at least four fewer than fresh (%.0f)", encoding, best, baseline)
+		})
+	}
+}
+
 // The pooled handler must be indistinguishable from gorilla's: same status,
 // headers and body bytes, also when writers are reused across responses.
 func TestCompressHandlerMatchesGorilla(t *testing.T) {
