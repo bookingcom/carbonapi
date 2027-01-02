@@ -7,9 +7,8 @@ import (
 	"github.com/bookingcom/carbonapi/pkg/util"
 )
 
-// Bound queueing, first replies and connect retries together when there are
-// other replicas. A sole final replica can use the caller deadline without
-// spending the remaining budget reissuing the same fetch.
+// Bound first attempts to leave time for replica rediscovery. On the final
+// pass they may use the caller deadline. Connect retries always stay capped.
 func renderAttemptContexts(ctx context.Context, finalReplica bool) (first, retry context.Context, cancel context.CancelFunc) {
 	budget := 5 * time.Second
 	if deadline, ok := ctx.Deadline(); ok {

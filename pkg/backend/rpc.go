@@ -21,7 +21,7 @@ func Renders(ctx context.Context, backends []Backend, request types.RenderReques
 		return nil, types.MetricRenderStats{}, nil
 	}
 
-	renderCtx, retryCtx, cancel := renderAttemptContexts(ctx, len(backends) == 1 && request.FinalReplica)
+	renderCtx, retryCtx, cancel := renderAttemptContexts(ctx, request.FinalReplica)
 	defer cancel()
 	groups, membership := newRenderGroups(backends)
 	for i, backend := range backends {

@@ -36,7 +36,7 @@ func RendersGrouped(ctx context.Context, choices [][]Backend, requests []types.R
 	fetches := make([]renderFetch, len(requests))
 	finalReplicas := true
 	for i, request := range requests {
-		finalReplicas = finalReplicas && (len(choices[i]) == 0 || len(choices[i]) == 1 && request.FinalReplica)
+		finalReplicas = finalReplicas && (len(choices[i]) == 0 || request.FinalReplica)
 		var membership []int
 		fetches[i].request = request
 		fetches[i].groups, membership = newRenderGroups(choices[i])

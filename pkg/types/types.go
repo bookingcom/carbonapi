@@ -72,8 +72,8 @@ type RenderRequest struct {
 	// routing metadata and is never sent to the backend.
 	PathCacheFiltered bool
 
-	// FinalReplica allows the sole remaining replica to use the caller deadline.
-	// Routing sets this when it has no alternate store for this attempt.
+	// FinalReplica allows the selected stores to use the caller deadline for
+	// their first attempts when replica rediscovery cannot add another store.
 	FinalReplica bool
 }
 

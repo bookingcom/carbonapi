@@ -73,7 +73,7 @@ func Render(cache *expirecache.Cache, TLDPrefixes []tldcache.TopLevelDomainPrefi
 	if filteredByPathCache {
 		ms.PathCacheFilteredRequests.Inc()
 	}
-	request.FinalReplica = finalRenderReplica(backends, bs)
+	request.FinalReplica = finalRenderAttempt(backends, bs)
 	metrics, stats, errs := backend.Renders(ctx, bs, request, mismatchConfig, lg)
 	replies := []backend.GroupedRenderReply{{Metrics: metrics, Stats: stats, Errors: errs}}
 	recoverRoutedRenders(ctx, backends, [][]backend.Backend{bs}, []types.RenderRequest{request}, replies, mismatchConfig, lg)

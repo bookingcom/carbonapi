@@ -2,6 +2,8 @@ package carbonapi
 
 import (
 	"context"
+	"iter"
+	"slices"
 
 	"github.com/bookingcom/carbonapi/pkg/backend"
 	"github.com/bookingcom/carbonapi/pkg/cfg"
@@ -9,24 +11,53 @@ import (
 	"go.uber.org/zap"
 )
 
-// A single selected store still needs the short budget when cached routing
-// can fall back to another store of the same cluster.
-func finalRenderReplica(all, selected []backend.Backend) bool {
-	if len(selected) != 1 {
-		return false
-	}
-	_, cluster, _ := selected[0].BackendInfo()
-	if cluster == "" {
-		return true
-	}
-	address := selected[0].GetServerAddress()
-	for _, b := range all {
-		_, other, _ := b.BackendInfo()
-		if other == cluster && b.GetServerAddress() != address {
-			return false
+func finalRenderAttempt(all, selected []backend.Backend) bool {
+	if len(selected) > 1 {
+		for _, b := range selected {
+			_, cluster, _ := b.BackendInfo()
+			if cluster == "" {
+				// Ungrouped stores have no replica coverage for the slow
+				// replica grace. Keep the cap on these multi-store routes.
+				return false
+			}
 		}
 	}
+	for range omittedRenderReplicas(all, selected) {
+		return false
+	}
 	return true
+}
+
+func omittedRenderReplicas(all, selected []backend.Backend) iter.Seq[backend.Backend] {
+	return func(yield func(backend.Backend) bool) {
+		// The routing caches select a subset of the configured stores.
+		if len(selected) == 0 || len(selected) == len(all) {
+			return
+		}
+		clusters := make(map[string]bool)
+		seen := make(map[string]bool, len(selected))
+		for _, b := range selected {
+			_, cluster, _ := b.BackendInfo()
+			if cluster != "" {
+				clusters[cluster] = true
+			}
+			seen[b.GetServerAddress()] = true
+		}
+		for _, b := range all {
+			_, cluster, _ := b.BackendInfo()
+			if !clusters[cluster] {
+				continue
+			}
+			address := b.GetServerAddress()
+			if seen[address] {
+				continue
+			}
+			if !yield(b) {
+				return
+			}
+			seen[address] = true
+		}
+	}
 }
 
 // recoverRoutedRenders retries failed cache-routed fetches against configured
@@ -53,26 +84,11 @@ func recoverRoutedRenders(ctx context.Context, all []backend.Backend, selected [
 		if !unavailable {
 			continue
 		}
-		clusters := make(map[string]bool)
-		seen := make(map[string]bool, len(selected[i]))
-		for _, b := range selected[i] {
-			_, cluster, _ := b.BackendInfo()
-			if cluster != "" {
-				clusters[cluster] = true
-			}
-			seen[b.GetServerAddress()] = true
-		}
-		for _, b := range all {
-			_, cluster, _ := b.BackendInfo()
-			if clusters[cluster] && !seen[b.GetServerAddress()] {
-				choices[i] = append(choices[i], b)
-				seen[b.GetServerAddress()] = true
-			}
-		}
+		choices[i] = slices.Collect(omittedRenderReplicas(all, selected[i]))
 		any = any || len(choices[i]) != 0
 		// Bypass both routing caches and let discovery refresh path hints.
 		retryRequests[i].PathCacheFiltered = false
-		retryRequests[i].FinalReplica = len(choices[i]) == 1
+		retryRequests[i].FinalReplica = true
 	}
 	if !any {
 		return
