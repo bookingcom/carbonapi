@@ -125,19 +125,28 @@ func renderErrorsFanIn(metrics []types.Metric, errs []error, nBackends int, ms *
 }
 
 // backendUnreachable recognizes transport failures before any HTTP response.
-// Client.Do wraps these in url.Error; response-body reads do not. Keep timeouts,
-// cancellations, EOF and protocol/HTTP errors as failures, not missing data.
+// Client.Do wraps these in url.Error. A timeout counts only when the dial
+// failed. A timeout while writing a request or waiting for a response leaves
+// the store's answer unknown.
 func backendUnreachable(err error) bool {
 	var transport *url.Error
-	if !errors.As(err, &transport) || transport.Timeout() ||
-		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if !errors.As(err, &transport) || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var op *net.OpError
+	if errors.As(transport, &op) && op.Op == "dial" {
+		var timeout net.Error
+		if errors.Is(op.Err, context.DeadlineExceeded) || (errors.As(op.Err, &timeout) && timeout.Timeout()) {
+			return true
+		}
+	}
+	if transport.Timeout() || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
 	if errors.Is(transport, syscall.EINVAL) {
 		// A blackhole route can reject connect with EINVAL. Only connection
 		// setup means no backend answered; EINVAL during I/O stays a failure.
-		var op *net.OpError
-		if errors.As(transport, &op) {
+		if op != nil {
 			return op.Op == "dial"
 		}
 		var call *os.SyscallError
