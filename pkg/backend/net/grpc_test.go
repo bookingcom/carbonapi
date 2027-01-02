@@ -32,7 +32,7 @@ func (client *compressionGRPCClient) record(opts []grpc.CallOption) error {
 	return status.Error(codes.NotFound, "fixture")
 }
 
-// All three Graphite gRPC fetch methods request gzip compression.
+// spec: All three Graphite gRPC fetch methods request gzip compression.
 func TestPerfGRPCFetchCompression(t *testing.T) {
 	client := &compressionGRPCClient{}
 	backend := &GrpcBackend{NetBackend: &NetBackend{}, carbonV2Client: capi_v2_grpc.NewCarbonV2Client(client)}

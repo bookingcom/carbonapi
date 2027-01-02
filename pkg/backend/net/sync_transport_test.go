@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// Ten sequential reads through the opt-in synchronous HTTP transport reuse one backend connection.
+// spec: Ten sequential reads through the opt-in synchronous HTTP transport reuse one backend connection.
 func TestPerfSyncTransportReuseAndFraming(t *testing.T) {
 	for _, chunked := range []bool{false, true} {
 		t.Run(fmt.Sprint(chunked), func(t *testing.T) {

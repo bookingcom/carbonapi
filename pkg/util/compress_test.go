@@ -14,7 +14,7 @@ import (
 	"github.com/gorilla/handlers"
 )
 
-// A warm Graphite gzip or deflate response saves at least four allocations versus a fresh compressor.
+// spec: A warm Graphite gzip or deflate response saves at least four allocations versus a fresh compressor.
 func TestPerfResponseCompressors(t *testing.T) {
 	body := []byte(`[{"target":"a","datapoints":[[1,2]]}]`)
 	inner := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

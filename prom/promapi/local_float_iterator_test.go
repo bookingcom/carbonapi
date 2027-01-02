@@ -61,7 +61,7 @@ func TestLocalFloatIteratorMatchesListIterator(t *testing.T) {
 	}
 }
 
-// The strict range evaluator probes the ordered float cursor once per eligible local selector.
+// spec: The strict range evaluator probes the ordered float cursor once per eligible local selector.
 func TestPerfInstantFloatCursorDifferential(t *testing.T) {
 	points := []prom.SelectSample{
 		{Timestamp: -2000, Value: math.Copysign(0, -1)},

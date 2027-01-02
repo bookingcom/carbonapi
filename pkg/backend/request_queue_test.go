@@ -11,7 +11,7 @@ import (
 	"github.com/bookingcom/carbonapi/pkg/cfg"
 )
 
-// An empty backend queue with a limit of 100,000 requests allocates zero request slots.
+// spec: An empty backend queue with a limit of 100,000 requests allocates zero request slots.
 func TestPerfEmptyBackendQueueStorage(t *testing.T) {
 	limit := cfg.DefaultCommonConfig().BackendQueueSize
 	if limit != 100_000 {

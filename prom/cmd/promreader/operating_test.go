@@ -66,7 +66,7 @@ func TestReaderExamples(t *testing.T) {
 	}
 }
 
-// The sealed reader profile evaluates a range without splitting it, limits evaluation time to 400 seconds and Select fan-out to four concurrent workers, and budgets at most 160 MiB for block and postings caches combined.
+// spec: The sealed reader profile evaluates unsplit ranges within 400 seconds, caps Select at four concurrent workers, and caps block and postings caches at 160 MiB combined.
 func TestPerfSealedReaderEnvelope(t *testing.T) {
 	config, err := loadConfig(filepath.Join("examples", "sealed.yaml"))
 	if err != nil {
@@ -86,7 +86,7 @@ func TestPerfSealedReaderEnvelope(t *testing.T) {
 	}
 }
 
-// The sealed reader profile bounds source reads to at most 200,000 series without applying a second sample or estimated memory ceiling during evaluation.
+// spec: The sealed reader profile bounds source reads to at most 200,000 series without applying a second sample or estimated memory ceiling during evaluation.
 func TestPerfSealedReaderFetchBudget(t *testing.T) {
 	config, err := loadConfig(filepath.Join("examples", "sealed.yaml"))
 	if err != nil {
@@ -102,7 +102,7 @@ func TestPerfSealedReaderFetchBudget(t *testing.T) {
 	}
 }
 
-// The sealed and HTTPS backend profiles budget 2.5 GiB for resident labels.
+// spec: The sealed and HTTPS backend profiles budget 2.5 GiB for resident labels.
 func TestPerfReaderLabelResidentBudget(t *testing.T) {
 	for _, profile := range []string{"sealed", "https-backend"} {
 		app, err := sealedBackend(filepath.Join("examples", profile+".toml"))
@@ -115,7 +115,7 @@ func TestPerfReaderLabelResidentBudget(t *testing.T) {
 	}
 }
 
-// The mounted history and HTTPS groups profiles limit queries to two minutes and Select fan-out to four concurrent workers, keep range extents within UTC days, and provide at least one cache shard per worker for mounted history or cap decoded responses at 512 MiB for HTTPS.
+// spec: Mounted history and HTTPS groups use extents within UTC days, ≤2m/query and ≤4 Select workers, with ≥1 cache shard per history worker and ≤512 MiB per decoded HTTPS response.
 func TestPerfReaderExtentBudgets(t *testing.T) {
 	for _, profile := range []struct{ reader, store string }{{"history-s3", "history-s3"}, {"https-groups", "https-backend"}} {
 		t.Run(profile.reader, func(t *testing.T) {
@@ -152,7 +152,7 @@ func TestPerfReaderExtentBudgets(t *testing.T) {
 	}
 }
 
-// The mounted history profile budgets at least four refresh opportunities before an index ages out, keeps deletion visibility longer than that age limit, and bounds startup to one refresh interval.
+// spec: The mounted history profile budgets at least four refresh opportunities before an index ages out, keeps deletion visibility longer than that age limit, and bounds startup to one refresh interval.
 func TestPerfMountedHistoryRefreshHeadroom(t *testing.T) {
 	app, err := sealedBackend(filepath.Join("examples", "history-s3.toml"))
 	if err != nil {
@@ -177,7 +177,7 @@ func TestPerfMountedHistoryRefreshHeadroom(t *testing.T) {
 	}
 }
 
-// The mounted history profile budgets at most 640 MiB of RAM and 105 GiB of disk cache per mount.
+// spec: The mounted history profile budgets at most 640 MiB of RAM and 105 GiB of disk cache per mount.
 func TestPerfMountedHistoryCacheEnvelopes(t *testing.T) {
 	app, err := sealedBackend(filepath.Join("examples", "history-s3.toml"))
 	if err != nil {
@@ -212,7 +212,7 @@ func perfFitsCacheBudget(remaining int64, caches ...int64) bool {
 	return true
 }
 
-// The mounted history and HTTPS groups profiles cap active queries at 16 and the total of active and queued queries at 64.
+// spec: The mounted history and HTTPS groups profiles cap active queries at 16 and the total of active and queued queries at 64.
 func TestPerfReaderProfileAdmission(t *testing.T) {
 	for _, profile := range []string{"history-s3", "https-groups"} {
 		config, err := loadConfig(filepath.Join("examples", profile+".yaml"))
@@ -277,7 +277,7 @@ func TestInvalidOperatingSettingsBeforeBind(t *testing.T) {
 	}
 }
 
-// The in-process reader gives Go 70% of an explicit backend memory budget when `GOMEMLIMIT` is unset.
+// spec: The in-process reader gives Go 70% of an explicit backend memory budget when `GOMEMLIMIT` is unset.
 func TestPerfInProcessRuntimePrecedence(t *testing.T) {
 	const runtimeCPUs = 3
 	const defaultBudget = 256 << 20

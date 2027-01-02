@@ -7,7 +7,7 @@ import (
 	"unsafe"
 )
 
-// Default Graphite routing entries survive a minute between queries, and cluster routes are refreshed no later than path routes expire.
+// spec: Default Graphite routing entries survive a minute between queries, and cluster routes are refreshed no later than path routes expire.
 func TestPerfRoutingCacheLifetime(t *testing.T) {
 	config := DefaultZipperConfig()
 	path := time.Duration(config.ExpireDelaySec) * time.Second
@@ -17,7 +17,7 @@ func TestPerfRoutingCacheLifetime(t *testing.T) {
 	}
 }
 
-// Default Graphite frontend and backend request deadlines are positive and no longer than ten seconds.
+// spec: Default Graphite frontend and backend request deadlines are positive and no longer than ten seconds.
 func TestPerfGlobalTimeoutBudget(t *testing.T) {
 	for name, deadline := range map[string]time.Duration{
 		"frontend": DefaultAPIConfig().Timeouts.Global,
@@ -29,7 +29,7 @@ func TestPerfGlobalTimeoutBudget(t *testing.T) {
 	}
 }
 
-// Default Graphite backend connection pools span the gap between minutely query bursts.
+// spec: Default Graphite backend connection pools span the gap between minutely query bursts.
 func TestPerfIdlePoolSpansQueryBursts(t *testing.T) {
 	for name, config := range map[string]Zipper{"default": DefaultZipperConfig(), "example": perfZipperExample(t)} {
 		if got := config.IdleConnTimeout; got != 0 && got <= time.Minute {
@@ -38,7 +38,7 @@ func TestPerfIdlePoolSpansQueryBursts(t *testing.T) {
 	}
 }
 
-// Default Graphite gRPC receive credit fits a 1 MiB response without replenishment, with a per-stream window no larger than the per-connection window and at most 4 MiB of initial credit per connection.
+// spec: Default Graphite gRPC initial receive credit is at least 1 MiB per stream and at most 4 MiB per connection, with stream credit bounded by connection credit.
 func TestPerfGRPCReceiveCredit(t *testing.T) {
 	config := DefaultCommonConfig()
 	stream, connection := config.GrpcInitialWindowSize, config.GrpcInitialConnWindowSize
@@ -47,7 +47,7 @@ func TestPerfGRPCReceiveCredit(t *testing.T) {
 	}
 }
 
-// Default Graphite render dispatch fits one full upstream concurrency window in either queue tier and uses at most 16 MiB of frontend queue slots.
+// spec: Default Graphite render dispatch fits one full upstream concurrency window in either queue tier and uses at most 16 MiB of frontend queue slots.
 func TestPerfRenderDispatchHeadroom(t *testing.T) {
 	config := DefaultAPIConfig()
 	backendSlots := DefaultCommonConfig().BackendQueueSize
@@ -61,7 +61,7 @@ func TestPerfRenderDispatchHeadroom(t *testing.T) {
 	}
 }
 
-// Default Graphite rendering spends at most one second waiting for a slow replica once the other groups cover it.
+// spec: Default Graphite rendering spends at most one second waiting for a slow replica once the other groups cover it.
 func TestPerfSlowReplicaWaitBudget(t *testing.T) {
 	for name, config := range map[string]Zipper{"default": DefaultZipperConfig(), "example": perfZipperExample(t)} {
 		if wait := config.Timeouts.SlowReplicaGrace; wait <= 0 || wait > time.Second {

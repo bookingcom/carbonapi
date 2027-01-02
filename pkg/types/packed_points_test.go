@@ -124,7 +124,7 @@ func TestPackedReplicaMergeOracle(t *testing.T) {
 	}
 }
 
-// The packed representation of the 1,440-point sparse replica fixture retains at most 1,080 bytes.
+// spec: The packed representation of the 1,440-point sparse replica fixture retains at most 1,080 bytes.
 func TestPerfPackedPointsRetainedSize(t *testing.T) {
 	m := Metric{Values: make([]float64, 1440), IsAbsent: make([]bool, 1440)}
 	for i := range m.Values {

@@ -162,14 +162,14 @@ func TestNoGzipWhenTransportDisablesCompression(t *testing.T) {
 	}
 }
 
-// Graphite stages at most 64 KiB of compressed gzip input and reuses response buffers up to 16 MiB.
+// spec: Graphite stages at most 64 KiB of compressed gzip input and reuses response buffers up to 16 MiB.
 func TestPerfBufferedBodyLimits(t *testing.T) {
 	if twoPhaseGzipMax != 64<<10 || maxPooledBody != 16<<20 {
 		t.Errorf("gzip staging and body pool limits = %d and %d bytes", twoPhaseGzipMax, maxPooledBody)
 	}
 }
 
-// A buffered gzip response with 300,000 decoded bytes supplies a 300,000-byte allocation hint.
+// spec: A buffered gzip response with 300,000 decoded bytes supplies a 300,000-byte allocation hint.
 func TestPerfGzipSizeHint(t *testing.T) {
 	body := bytes.Repeat([]byte("abc"), 100000)
 	z := gzipped(t, body)

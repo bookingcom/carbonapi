@@ -59,7 +59,7 @@ func TestReadinessProbeConfig(t *testing.T) {
 	}
 }
 
-// A hung default Prometheus readiness probe occupies at most two seconds and no more than half of its check cycle, with a new check starting within ten seconds for a backend or one minute for a tenant.
+// spec: Hung default Prometheus readiness probes take at most 2 seconds and at most half a cycle, with the next backend check within 10 seconds or tenant check within 1 minute.
 func TestPerfReadinessProbeBudget(t *testing.T) {
 	const yaml = "listen: '127.0.0.1:0'\nprometheus:\n  allowed_tenants: [example.team]\nreadiness_probe: {tenant: example.team, query: up}\n"
 	config, err := loadConfig(writeConfig(t, t.TempDir(), "reader.yaml", yaml))

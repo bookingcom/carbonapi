@@ -51,7 +51,7 @@ func TestPathCacheRefreshAcrossRotation(t *testing.T) {
 	}
 }
 
-// A path cache receiving 100 distinct paths at one per second with a 10-second expiry retains at most 21 entries.
+// spec: A path cache receiving 100 distinct paths at one per second with a 10-second expiry retains at most 21 entries.
 func TestPerfPathCacheIsBounded(t *testing.T) {
 	clk := &fakeClock{t: time.Unix(1000, 0)}
 	c := newPathCacheWithClock(10*time.Second, clk.now)

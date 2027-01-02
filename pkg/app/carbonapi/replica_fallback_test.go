@@ -38,7 +38,7 @@ func (r *restartRoundTripper) RoundTrip(req *http.Request) (*http.Response, erro
 	return r.transport.RoundTrip(req)
 }
 
-// One unavailable cached Graphite store can fall back to an omitted replica within a one-second request budget.
+// spec: One unavailable cached Graphite store can fall back to an omitted replica within a one-second request budget.
 func TestPerfRenderCachedReplicaRefusesMidRequest(t *testing.T) {
 	for _, failure := range []struct {
 		name string

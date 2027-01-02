@@ -13,7 +13,7 @@ import (
 	"github.com/bookingcom/carbonapi/pkg/expr/types"
 )
 
-// Ordering Graphite series by literal brace alternatives calls the filesystem glob matcher zero times.
+// spec: Ordering Graphite series by literal brace alternatives calls the filesystem glob matcher zero times.
 func TestPerfLiteralBraceMatcher(t *testing.T) {
 	source, err := goparser.ParseFile(token.NewFileSet(), "sort.go", nil, goparser.SkipObjectResolution)
 	if err != nil {

@@ -18,7 +18,7 @@ import (
 	"github.com/prometheus/prometheus/model/value"
 )
 
-// A strict Select with an oversized prepared response reads two disjoint windows under one snapshot and stops after at most seven subdivisions.
+// spec: A strict Select with an oversized prepared response reads two disjoint windows under one snapshot and stops after at most seven subdivisions.
 func TestPerfStrictSelectSubdividesPreparedResponse(t *testing.T) {
 	const metric = "demo_float"
 	whole, left, right := rangeSplit{991, 1064}, rangeSplit{991, 1027}, rangeSplit{1028, 1064}

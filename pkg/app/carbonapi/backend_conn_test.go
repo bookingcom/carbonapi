@@ -61,7 +61,7 @@ func TestBackendHTTPTransportSelection(t *testing.T) {
 	}
 }
 
-// Default Graphite reload prewarming prepares a burst of 32 connections per HTTP backend within a five-second startup budget and at most 256 concurrent dials, with dial deadlines inside startup and unused connections lasting through startup but no longer than ordinary idle connections.
+// spec: Default Graphite reload prewarms 32 connections per HTTP backend within 5 seconds, with ≤256 concurrent dials, dial deadlines within startup, and unused connection lifetimes between startup and idle timeouts.
 func TestPerfPrewarmStartupBudget(t *testing.T) {
 	server := httptest.NewServer(http.NotFoundHandler())
 	defer server.Close()
@@ -153,7 +153,7 @@ func testBackendIdleConnTimeoutFromConfig(t *testing.T) {
 	}
 }
 
-// Three renders using three warmed backend connections open zero additional connections.
+// spec: Three renders using three warmed backend connections open zero additional connections.
 func TestPerfBackendPrewarmServesFirstRendersWithoutDialing(t *testing.T) {
 	for _, value := range []string{"", "1"} {
 		t.Run("sync="+value, func(t *testing.T) {

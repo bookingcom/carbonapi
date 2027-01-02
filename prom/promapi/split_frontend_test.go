@@ -117,7 +117,7 @@ func TestStrictFrontendRangeClasses(t *testing.T) {
 	})
 }
 
-// A strict frontend range crossing one daily boundary applies its fetch budget separately to both extents.
+// spec: A strict frontend range crossing one daily boundary applies its fetch budget separately to both extents.
 func TestPerfStrictFrontendRangeFetchBudget(t *testing.T) {
 	data := []engineFixtureSeries{
 		{"split_budget", []promwire.Label{{Name: "id", Value: "early"}}, []promwire.Sample{{Timestamp: 85200000, Value: 12}}},

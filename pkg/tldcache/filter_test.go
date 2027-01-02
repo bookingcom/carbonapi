@@ -68,7 +68,7 @@ func addrsOf(bs []backend.Backend) []string {
 	return out
 }
 
-// Filtering 16 cached Graphite backends by namespace allocates at most one result slice.
+// spec: Filtering 16 cached Graphite backends by namespace allocates at most one result slice.
 func TestPerfNamespaceFilterAllocations(t *testing.T) {
 	backends := make([]backend.Backend, 16)
 	pointers := make([]*backend.Backend, len(backends))

@@ -62,7 +62,7 @@ func TestLocalSelectRowSharesRangeSamples(t *testing.T) {
 	}
 }
 
-// In-process Select exposes float samples without allocating a second sample slice.
+// spec: In-process Select exposes float samples without allocating a second sample slice.
 func TestPerfLocalSelectRowSharesQueryFloats(t *testing.T) {
 	samples := []prom.SelectSample{
 		{Timestamp: 100, StartTimestamp: 1, Value: math.Copysign(0, -1)},

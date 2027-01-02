@@ -18,7 +18,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 )
 
-// Default Graphite response caching serves entries for at most a minute, adds at most 50 milliseconds per replicated cache lookup, and bounds each replica's connection time and idle pool to one second and 50 connections.
+// spec: Default Graphite response caching caps entry age at one minute, replicated lookups at 50 milliseconds, replica socket time at one second, and idle pools at 50 connections per replica.
 func TestPerfResponseCacheBudgets(t *testing.T) {
 	settings := cfg.DefaultAPIConfig().Cache
 	if settings.DefaultTimeoutSec <= 0 || settings.DefaultTimeoutSec > 60 {
@@ -45,7 +45,7 @@ func TestPerfResponseCacheBudgets(t *testing.T) {
 	})
 }
 
-// Each in-memory Graphite response cache uses one sampled expiry worker rather than scanning the whole cache under one lock.
+// spec: Each in-memory Graphite response cache uses one sampled expiry worker rather than scanning the whole cache under one lock.
 func TestPerfResponseCacheExpirySweep(t *testing.T) {
 	files := token.NewFileSet()
 	source, err := parser.ParseFile(files, "cache.go", nil, parser.SkipObjectResolution)
@@ -85,7 +85,7 @@ func (replica blockedCacheReplica) PickServer(string) (net.Addr, error) {
 	return nil, memcache.ErrNoServers
 }
 
-// Replicated memcached returns the first valid miss without waiting for a second replica to answer.
+// spec: Replicated memcached returns the first valid miss without waiting for a second replica to answer.
 func TestPerfReplicatedMemcache(t *testing.T) {
 	listener, err := net.Listen("unix", filepath.Join(t.TempDir(), "mc"))
 	if err != nil {
