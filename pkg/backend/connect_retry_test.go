@@ -100,7 +100,7 @@ func fetchBoth(t *testing.T, ctx context.Context, backends []Backend, path strin
 	}
 }
 
-// Under the default Graphite retry policy, a store that refuses connections for one second recovers within three seconds, and a store that stays down takes at most ten seconds and ten connection attempts.
+// spec: Default Graphite retries recover from a one-second refusal within three seconds and stop within ten seconds and ten connection attempts if the store stays down.
 func TestPerfConnectRetryBudget(t *testing.T) {
 	previous := connectRetry.Load()
 	t.Cleanup(func() { connectRetry.Store(previous) })
@@ -240,12 +240,12 @@ func TestConnectRetrySkipsAnsweredGroup(t *testing.T) {
 	}
 }
 
-// A refused render backend makes zero retries when another replica group answers with data.
-//
 // A store whose whole replica group is unreachable is not retried once another
 // DC's group of the same cluster returned data: the render returns at the
 // healthy groups' speed with their full data, and the refusal stays a plain
 // error that the required-fetch rule recovers from the other group's data.
+//
+// spec: A refused render backend makes zero retries when another replica group answers with data.
 func TestPerfConnectRetryCancelledByOtherGroup(t *testing.T) {
 	retries, _, cancels := fastConnectRetryCancels(t, 5*time.Second)
 	refused, _ := retryStoreIn("dc1", "cy", 1<<30, refusedDial, nil)
@@ -307,8 +307,6 @@ func TestConnectRetryNotCancelledWithoutReplicaAnswer(t *testing.T) {
 	}
 }
 
-// A refused render backend makes zero retries when all other replica groups in its cluster answer not found.
-//
 // The canary: the refused store is the only member of one of its
 // cluster's replica groups, the other groups of that cluster answer not-found,
 // and the series lives in another cluster. Replicas of one cluster hold the
@@ -317,6 +315,8 @@ func TestConnectRetryNotCancelledWithoutReplicaAnswer(t *testing.T) {
 // and the refusal counts as the cluster's not-found (renderGroupErrors). With a
 // second group of the cluster unreachable too, not every other group answered,
 // so both refusals stay plain connect errors.
+//
+// spec: A refused render backend makes zero retries when all other replica groups in its cluster answer not found.
 func TestPerfConnectRetryCancelledByOtherGroupsNotFound(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -614,7 +614,7 @@ func TestRenderUnreachableGroupClusterNotFound(t *testing.T) {
 	}
 }
 
-// A refused cluster makes zero retries when another cluster returns the requested literal.
+// spec: A refused cluster makes zero retries when another cluster returns the requested literal.
 func TestPerfConnectRetryOtherClusterLiteralCoverage(t *testing.T) {
 	const window = 150 * time.Millisecond
 	for _, tc := range []struct {

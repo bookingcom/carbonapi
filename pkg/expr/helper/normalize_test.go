@@ -11,7 +11,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 )
 
-// Aggregating eight aligned 1,440-point Graphite series uses at most 16 heap allocations.
+// spec: Aggregating eight aligned 1,440-point Graphite series uses at most 16 heap allocations.
 func TestPerfAggregateAlignedSeriesAllocations(t *testing.T) {
 	series := make([]*types.MetricData, 8)
 	for index := range series {

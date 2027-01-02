@@ -101,7 +101,7 @@ func TestReaderConfig(t *testing.T) {
 	}
 }
 
-// The strict Prometheus reader enables parse reuse by default with room for at most 1,024 expressions and an 8 MiB estimated memory budget.
+// spec: The strict Prometheus reader enables parse reuse by default with room for at most 1,024 expressions and an 8 MiB estimated memory budget.
 func TestPerfReaderParseCacheBudget(t *testing.T) {
 	const config = "listen: '127.0.0.1:0'\nprometheus:\n  allowed_tenants: [example.team]\n  engine: strict\n"
 	reader, err := loadConfig(writeConfig(t, t.TempDir(), "reader.yaml", config))

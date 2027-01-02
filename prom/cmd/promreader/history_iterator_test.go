@@ -22,7 +22,7 @@ type orderedHistoryFixture struct{ storage.Series }
 
 func (orderedHistoryFixture) FloatOnly() bool { return true }
 
-// Strict queries over in-process history open an owned iterator and offer eligible grouped counter ranges on the first Select without HTTP.
+// spec: Strict queries over in-process history open an owned iterator and offer eligible grouped counter ranges on the first Select without HTTP.
 func TestPerfHistoryIteratorReachesStrictEngine(t *testing.T) {
 	const tenant = "example"
 	key := labels.FromStrings("__name__", "up", "job", "archive")

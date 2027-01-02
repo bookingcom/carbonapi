@@ -35,7 +35,7 @@ type fixedFindCache struct {
 
 func (cached fixedFindCache) Get(string) ([]byte, error) { return cached.response, nil }
 
-// Without a batching opt-in, Graphite renders with different target sets reuse the store cache key of any shared literal target.
+// spec: Without a batching opt-in, Graphite renders with different target sets reuse the store cache key of any shared literal target.
 func TestPerfDefaultRenderCacheLocality(t *testing.T) {
 	file, err := os.Open("../../../config/carbonapi.yaml")
 	if err != nil {
@@ -65,7 +65,7 @@ func TestPerfDefaultRenderCacheLocality(t *testing.T) {
 	}
 }
 
-// Default Graphite render dispatch keeps a 100-metric expansion on the fast queue and isolates a 20,000-metric expansion on the slow queue.
+// spec: Default Graphite render dispatch keeps a 100-metric expansion on the fast queue and isolates a 20,000-metric expansion on the slow queue.
 func TestPerfLargeRenderQueueIsolation(t *testing.T) {
 	for _, count := range []int{100, 20_000} {
 		paths := make([]string, count)
@@ -145,7 +145,7 @@ func perfRenderDispatch(t *testing.T, config cfg.API, paths []string) (fast, slo
 	}
 }
 
-// Graphite render globs incur no preflight find in passthrough mode or on a cache hit below 100 matches, and one find on a cache hit at 100 matches.
+// spec: Graphite render globs incur no preflight find in passthrough mode or on a cache hit below 100 matches, and one find on a cache hit at 100 matches.
 func TestPerfRenderGlobFindBudget(t *testing.T) {
 	const glob = "metric.*"
 	makeResponse := func(count int) []byte {
@@ -202,7 +202,7 @@ func TestPerfRenderGlobFindBudget(t *testing.T) {
 	check(0, 1)
 }
 
-// A Graphite expression referencing two distinct metrics and repeating one dispatches exactly two fetches before waiting.
+// spec: A Graphite expression referencing two distinct metrics and repeating one dispatches exactly two fetches before waiting.
 func TestPerfRenderExpressionDispatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const target = "sumSeries(a,b,a)"
@@ -238,7 +238,7 @@ func TestPerfRenderExpressionDispatch(t *testing.T) {
 	})
 }
 
-// Stable Graphite batching reduces 41 backend render calls to 11 without changing cache keys across repeats.
+// spec: Stable Graphite batching reduces 41 backend render calls to 11 without changing cache keys across repeats.
 func TestPerfStableGroupsRealDriverParityAndBoundedProgress(t *testing.T) {
 	var calls atomic.Int64
 	var mu sync.Mutex

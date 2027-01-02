@@ -39,7 +39,7 @@ func (cached *perfCountingFindCache) Get(key string) ([]byte, error) {
 	return cached.fixedFindCache.Get(key)
 }
 
-// Graphite render preflight makes one find cache lookup only when both the configuration and request allow it, and zero otherwise.
+// spec: Graphite render preflight makes one find cache lookup only when both the configuration and request allow it, and zero otherwise.
 func TestPerfRenderGlobFindCacheOptIn(t *testing.T) {
 	const target = "metric.*"
 	expression, _, err := parser.ParseExpr(target)
@@ -101,7 +101,7 @@ func perfFindResponse(t *testing.T, query string) []byte {
 	return response
 }
 
-// The public Graphite HTTP write deadline leaves time to send a response after the request deadline, and the internal listener allows at least 30 seconds for profiling.
+// spec: The public Graphite HTTP write deadline leaves time to send a response after the request deadline, and the internal listener allows at least 30 seconds for profiling.
 func TestPerfHTTPWriteTimeouts(t *testing.T) {
 	files := token.NewFileSet()
 	app, err := goparser.ParseFile(files, "app.go", nil, goparser.SkipObjectResolution)
@@ -184,7 +184,7 @@ func perfWriteTimeout(t *testing.T, expression string, global time.Duration) tim
 	return time.Duration(duration)
 }
 
-// A public Graphite Find response uses one gzip encoding when requested and zero without compression negotiation.
+// spec: A public Graphite Find response uses one gzip encoding when requested and zero without compression negotiation.
 func TestPerfFindResponseCompressionNegotiation(t *testing.T) {
 	const path = "/metrics/find?query=metric.*&format=protobuf"
 	logger := zap.NewNop()

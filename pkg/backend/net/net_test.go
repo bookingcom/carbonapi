@@ -18,7 +18,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// Building an uncompressed Graphite backend HTTP request with an existing request ID uses at most six heap allocations.
+// spec: Building an uncompressed Graphite backend HTTP request with an existing request ID uses at most six heap allocations.
 func TestPerfBackendHTTPRequestAllocations(t *testing.T) {
 	ctx := util.WithUUID(t.Context())
 	address := &url.URL{Scheme: "http", Host: "example.test", Path: "/render"}
@@ -34,7 +34,7 @@ func TestPerfBackendHTTPRequestAllocations(t *testing.T) {
 	}
 }
 
-// A default Graphite HTTP render of the 1,440-point sparse gzip fixture retains no dense point arrays while waiting for replica merge.
+// spec: A default Graphite HTTP render of the 1,440-point sparse gzip fixture retains no dense point arrays while waiting for replica merge.
 func TestPerfDefaultRenderPendingPoints(t *testing.T) {
 	t.Setenv("CARBONAPI_STREAM_RENDER", "")
 	t.Setenv("CARBONAPI_NATIVE_GZIP", "")
@@ -391,7 +391,7 @@ func TestCarbonapiv2RenderEncoder(t *testing.T) {
 	}
 }
 
-// Encoding a Graphite render URL with two literal targets uses at most two heap allocations.
+// spec: Encoding a Graphite render URL with two literal targets uses at most two heap allocations.
 func TestPerfRenderEncoderAllocations(t *testing.T) {
 	targets := []string{"service.api.requests", "service.worker.requests"}
 	var encoded url.URL

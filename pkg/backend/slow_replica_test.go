@@ -99,10 +99,10 @@ func TestSlowReplicaCutAfterGrace(t *testing.T) {
 	}
 }
 
-// Three renders cut a covered slow store after its 100-millisecond grace in the stalled-replica fixture.
-//
 // A slow store whose group-mates answered not-found leaves its group answered:
 // the abandoned fetch is recovered as not-found, like the group's other errors.
+//
+// spec: Three renders cut a covered slow store after its 100-millisecond grace in the stalled-replica fixture.
 func TestPerfSlowReplicaCutInAnsweredGroup(t *testing.T) {
 	cuts := slowGrace(t, 100*time.Millisecond)
 	ams, _ := retryStoreIn("dc1", "cy", 0, nil, nil)

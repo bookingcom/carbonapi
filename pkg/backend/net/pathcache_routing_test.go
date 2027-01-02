@@ -205,12 +205,12 @@ func TestPathCacheHotRoutingRediscovery(t *testing.T) {
 	}
 }
 
-// A recovered replica rejoins a hot literal route within one cache expiry.
-//
 // Both replicas hold the series. While one is unreachable for longer than the
 // expiry (a store restart or read block), hot reads renew only the other. The
 // returning replica must rejoin within one more expiry; otherwise the other
 // replica stays the only route and its next miss drops the series.
+//
+// spec: A recovered replica rejoins a hot literal route within one cache expiry.
 func TestPerfPathCacheReplicaRejoinsAfterOutage(t *testing.T) {
 	for _, mode := range []string{"buffered", "stream", "packed", "grpc"} {
 		t.Run(mode, func(t *testing.T) {
@@ -247,7 +247,7 @@ func TestPerfPathCacheReplicaRejoinsAfterOutage(t *testing.T) {
 	}
 }
 
-// A hot literal on one of eight stores incurs at most 62 backend reads over 48 renders with a 120-second route expiry, excluding cold start.
+// spec: A hot literal on one of eight stores incurs at most 62 backend reads over 48 renders with a 120-second route expiry, excluding cold start.
 func TestPerfPathCacheSteadyStateFanout(t *testing.T) {
 	for _, expiry := range []time.Duration{120 * time.Second, 300 * time.Second} {
 		for _, replicas := range []int{1, 3} {

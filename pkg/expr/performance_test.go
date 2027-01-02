@@ -30,7 +30,7 @@ func (transform *perfObservedTransform) Do(ctx context.Context, expression parse
 	return result, err
 }
 
-// A Graphite offset over an owned series reuses both point buffers, while an offset over a shared series reuses neither.
+// spec: A Graphite offset over an owned series reuses both point buffers, while an offset over a shared series reuses neither.
 func TestPerfOwnedExpressionPointBuffers(t *testing.T) {
 	const childName = "perfObservedScale"
 	metadata.FunctionMD.Lock()

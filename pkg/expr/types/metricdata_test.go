@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// Encoding 1,440 Graphite JSON datapoints uses one heap allocation.
+// spec: Encoding 1,440 Graphite JSON datapoints uses one heap allocation.
 func TestPerfGraphiteJSONAllocations(t *testing.T) {
 	values := make([]float64, 1440)
 	for index := range values {

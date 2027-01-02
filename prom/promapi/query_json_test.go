@@ -23,14 +23,14 @@ import (
 	"github.com/prometheus/prometheus/promql/parser"
 )
 
-// Small Prometheus JSON responses retain buffers up to 64 KiB for reuse.
+// spec: Small Prometheus JSON responses retain buffers up to 64 KiB for reuse.
 func TestPerfQueryJSONPoolLimit(t *testing.T) {
 	if maxPooledQueryJSONBytes != 64<<10 {
 		t.Errorf("pooled query JSON capacity = %d bytes, want 64 KiB", maxPooledQueryJSONBytes)
 	}
 }
 
-// A 16-series instant Prometheus JSON response uses at most two heap allocations after warm-up.
+// spec: A 16-series instant Prometheus JSON response uses at most two heap allocations after warm-up.
 func TestPerfQueryJSONAllocations(t *testing.T) {
 	vector := make(promql.Vector, 16)
 	for index := range vector {

@@ -20,7 +20,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
-// The 64-point strict HTTPS range fixture fits its decoded byte limit with XOR rather than scalar samples.
+// spec: The 64-point strict HTTPS range fixture fits its decoded byte limit with XOR rather than scalar samples.
 func TestPerfStrictSelectNegotiatesXORWithinResponseLimit(t *testing.T) {
 	const metric = "demo_float"
 	points := make([]promwire.Sample, 64)
@@ -79,7 +79,7 @@ func TestPerfStrictSelectNegotiatesXORWithinResponseLimit(t *testing.T) {
 	}
 }
 
-// A declined strict range offer retries once with XOR still enabled.
+// spec: A declined strict range offer retries once with XOR still enabled.
 func TestPerfStrictSelectOfferRetriesWithXOR(t *testing.T) {
 	const metric = "demo_counters"
 	points := make([]promwire.Sample, 64)
@@ -282,7 +282,7 @@ func testXORChunks(t *testing.T, points []promwire.Sample, size int) []byte {
 	return chunks
 }
 
-// Strict instant HTTPS Select preserves both source label groups in the 64-point XOR fixture.
+// spec: Strict instant HTTPS Select preserves both source label groups in the 64-point XOR fixture.
 func TestPerfStrictInstantSelectNegotiatesXORWithSourceSeries(t *testing.T) {
 	const metric = "demo_float_total"
 	points := make([]promwire.Sample, 64)

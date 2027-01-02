@@ -13,7 +13,7 @@ import (
 	"go.uber.org/zap"
 )
 
-// A Graphite Find or Info across three backends dispatches all three requests before waiting for any reply.
+// spec: A Graphite Find or Info across three backends dispatches all three requests before waiting for any reply.
 func TestPerfLookupBackendFanOut(t *testing.T) {
 	t.Run("find", func(t *testing.T) {
 		perfCheckBackendFanOut(t, func(backend Backend) *requestQueue[*findReq] { return backend.findQ },
@@ -31,7 +31,7 @@ func TestPerfLookupBackendFanOut(t *testing.T) {
 	})
 }
 
-// A Graphite render across three backends dispatches all three requests before waiting for any reply.
+// spec: A Graphite render across three backends dispatches all three requests before waiting for any reply.
 func TestPerfRenderBackendFanOut(t *testing.T) {
 	perfCheckBackendFanOut(t, func(backend Backend) *requestQueue[*renderReq] { return backend.fastRenderQ },
 		func(ctx context.Context, backends []Backend) []error {
@@ -75,7 +75,7 @@ func perfCheckBackendFanOut[Request any](t *testing.T, queue func(Backend) *requ
 	})
 }
 
-// With renders of priority 9,999 and 10,000 queued, the backend takes the smaller render first.
+// spec: With renders of priority 9,999 and 10,000 queued, the backend takes the smaller render first.
 func TestPerfBackendRenderPriority(t *testing.T) {
 	backend := coalesceBackend(nil, 1)
 	results, errs := make(chan []types.Metric, 2), make(chan error, 2)
@@ -100,7 +100,7 @@ func (vector *perfDurationVector) WithLabelValues(...string) prometheus.Observer
 	return prometheus.ObserverFunc(func(float64) { vector.observations++ })
 }
 
-// Two Graphite renders on one backend share one resolved duration observer.
+// spec: Two Graphite renders on one backend share one resolved duration observer.
 func TestPerfBackendDurationObserverReuse(t *testing.T) {
 	vector := &perfDurationVector{}
 	backend := coalesceBackend(func(_ context.Context, req types.RenderRequest) ([]types.Metric, error) {
@@ -120,7 +120,7 @@ func TestPerfBackendDurationObserverReuse(t *testing.T) {
 	}
 }
 
-// Two Graphite results from one backend share one source cluster slice.
+// spec: Two Graphite results from one backend share one source cluster slice.
 func TestPerfBackendSourceClusterReuse(t *testing.T) {
 	backend := coalesceBackend(func(_ context.Context, req types.RenderRequest) ([]types.Metric, error) {
 		return coalesceMetrics(req.Targets), nil

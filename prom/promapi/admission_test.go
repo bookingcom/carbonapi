@@ -189,7 +189,7 @@ func TestDiscoveryAdmissionUsesActualTenants(t *testing.T) {
 	}
 }
 
-// A Prometheus query queued for two seconds still gets its full one-second execution budget after admission.
+// spec: A Prometheus query queued for two seconds still gets its full one-second execution budget after admission.
 func TestPerfAdmittedQueryTimeout(t *testing.T) {
 	for _, tc := range []struct {
 		name, path string
