@@ -1,0 +1,8 @@
+{
+  "$comment": "Tools a development machine needs beyond Go; read by agent tooling to prepare laptops and dev VMs.",
+  "tools": [
+    "cairo",
+    "glib2",
+    "golangci-lint"
+  ]
+}
