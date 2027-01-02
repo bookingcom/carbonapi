@@ -273,10 +273,16 @@ func aggKey(series *types.MetricData, fields []int) (string, error) {
 	nodes := strings.Split(metric, ".")
 	nodeKey := make([]string, 0, len(fields))
 	for _, f := range fields {
-		if f < 0 || f >= len(nodes) {
+		// A negative index counts from the end of the metric name, like
+		// groupByNodes does.
+		index := f
+		if index < 0 {
+			index += len(nodes)
+		}
+		if index < 0 || index >= len(nodes) {
 			return "", fmt.Errorf("%w: %d", parser.ErrInvalidArgumentValue, f)
 		}
-		nodeKey = append(nodeKey, nodes[f])
+		nodeKey = append(nodeKey, nodes[index])
 	}
 	node := strings.Join(nodeKey, ".")
 	return node, nil
