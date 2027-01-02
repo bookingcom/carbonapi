@@ -32,6 +32,11 @@ func (err ErrNotFound) Error() string {
 	return string(err)
 }
 
+// ErrRenderBadRequest carries the reason a store returned HTTP 400 for a render.
+type ErrRenderBadRequest string
+
+func (err ErrRenderBadRequest) Error() string { return string(err) }
+
 // TODO (grzkv): Move to separate file
 
 type FindRequest struct {
@@ -66,6 +71,10 @@ type RenderRequest struct {
 	// PathCacheFiltered has the same meaning as on FindRequest. It is local
 	// routing metadata and is never sent to the backend.
 	PathCacheFiltered bool
+
+	// FinalReplica allows the sole remaining replica to use the caller deadline.
+	// Routing sets this when it has no alternate store for this attempt.
+	FinalReplica bool
 }
 
 func NewRenderRequest(targets []string, from int32, until int32) RenderRequest {

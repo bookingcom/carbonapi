@@ -53,7 +53,9 @@ func (b *Backend) collectRenderBatch(first *renderReq) ([]*renderReq, *renderReq
 			return batch, nil
 		}
 		nextID, _ := util.RenderBatch(next.Ctx)
-		if nextID != id || next.From != first.From || next.Until != first.Until || next.PathCacheFiltered != first.PathCacheFiltered || !literalRender(next) {
+		if nextID != id || next.From != first.From || next.Until != first.Until ||
+			next.PathCacheFiltered != first.PathCacheFiltered || !literalRender(next) ||
+			(!util.StableRenderBatch(first.Ctx) && next.FinalReplica != first.FinalReplica) {
 			return batch, next
 		}
 		for _, r := range batch {

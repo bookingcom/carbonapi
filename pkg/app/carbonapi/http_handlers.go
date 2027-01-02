@@ -260,7 +260,12 @@ func (app *App) renderHandler(w http.ResponseWriter, r *http.Request, lg *zap.Lo
 		app.ms.RequestCancel.WithLabelValues("render", ctx.Err().Error()).Inc()
 	}
 	if result.status != http.StatusOK {
-		writeError(uuid, r, w, result.status, result.message, form.format, &toLog)
+		format := form.format
+		if result.storeBadRequest {
+			// A store rejection needs a readable reason even for image requests.
+			format = ""
+		}
+		writeError(uuid, r, w, result.status, result.message, format, &toLog)
 		return
 	}
 	if writeErr := writeResponse(ctx, w, result.body, form.format, form.jsonp); writeErr != nil {
@@ -325,11 +330,8 @@ func (app *App) executeRender(ctx context.Context, r *http.Request, form renderF
 		}
 
 		if targetErr != nil {
-			// we can have 3 error types here
-			// a) dataTypes.ErrNotFound  > Continue, at the end we check if all errors are 'not found' and we answer with http 404
-			// b) parser.ParseError -> Return with this error(like above, but with less details )
-			// c) anything else -> continue, answer will be 5xx if all targets have one error
 			var parseError parser.ParseError
+			var storeBadRequest dataTypes.ErrRenderBadRequest
 			switch {
 			case errors.As(targetErr, &notFound):
 				Trace(lgt, "target not found", zap.Error(targetErr))
@@ -352,6 +354,9 @@ func (app *App) executeRender(ctx context.Context, r *http.Request, form renderF
 			case errors.As(targetErr, &parseError):
 				// no tracing is needed as deferred log will have the error details
 				return fail(http.StatusBadRequest, targetErr.Error(), zap.InfoLevel)
+			case errors.As(targetErr, &storeBadRequest):
+				result.storeBadRequest = true
+				return fail(http.StatusBadRequest, storeBadRequest.Error(), zap.InfoLevel)
 			case errors.Is(targetErr, context.Canceled):
 				return fail(499, targetErr.Error(), zap.WarnLevel)
 			case errors.Is(targetErr, context.DeadlineExceeded):
@@ -619,6 +624,9 @@ func optimistFanIn(errs []error, n int, subj string) (error, string) {
 	nErrs := len(errs)
 	if nErrs == 0 {
 		return nil, ""
+	}
+	if rejection, ok := renderBadRequest(errs); ok {
+		return rejection, rejection.Error()
 	}
 
 	// Only genuine NotFound errors can be tolerated as missing input.

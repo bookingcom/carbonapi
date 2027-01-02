@@ -72,6 +72,36 @@ func (b NetBackend) RenderPacked(ctx context.Context, request types.RenderReques
 	return b.renderStreamPoints(ctx, u, true, request.PathCacheFiltered)
 }
 
+// Read at most 1 KiB of the decoded rejection, even if the body is compressed.
+func (b NetBackend) renderBadRequest(resp *http.Response) error {
+	var body []byte
+	read := func(r io.Reader) error {
+		var err error
+		body, err = io.ReadAll(io.LimitReader(r, 1024))
+		return err
+	}
+	var err error
+	if strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip") {
+		err = inflate(resp.Body, read)
+	} else {
+		err = read(resp.Body)
+	}
+	if err != nil {
+		if b.responsesCount != nil {
+			b.responsesCount.WithLabelValues("http_body_error", "render").Inc()
+		}
+		return err
+	}
+	if b.responsesCount != nil {
+		b.responsesCount.WithLabelValues("400", "render").Inc()
+	}
+	reason := strings.TrimSpace(string(body))
+	if reason == "" {
+		reason = http.StatusText(http.StatusBadRequest)
+	}
+	return types.ErrRenderBadRequest(reason)
+}
+
 func (b NetBackend) renderStreamPoints(ctx context.Context, u *url.URL, packed, pathCacheFiltered bool) ([]types.Metric, error) {
 	ctx, cancel := b.setTimeout(ctx)
 	defer cancel()
@@ -87,6 +117,9 @@ func (b NetBackend) renderStreamPoints(ctx context.Context, u *url.URL, packed, 
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusBadRequest {
+		return nil, b.renderBadRequest(resp)
+	}
 	count := func(status string) {
 		if b.responsesCount != nil {
 			b.responsesCount.WithLabelValues(status, "render").Inc()

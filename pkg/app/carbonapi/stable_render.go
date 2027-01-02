@@ -34,6 +34,7 @@ func sendGroupedRenderRequests(app *App, ctx context.Context, paths []string, fr
 		}
 		filtered, pathCache := backend.Filter(bs, requests[i].Targets)
 		requests[i].PathCacheFiltered = pathCache
+		requests[i].FinalReplica = finalRenderReplica(app.Backends, filtered)
 		if pathCache {
 			app.ZipperMetrics.PathCacheFilteredRequests.Inc()
 		}

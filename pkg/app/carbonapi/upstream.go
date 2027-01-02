@@ -73,6 +73,7 @@ func Render(cache *expirecache.Cache, TLDPrefixes []tldcache.TopLevelDomainPrefi
 	if filteredByPathCache {
 		ms.PathCacheFilteredRequests.Inc()
 	}
+	request.FinalReplica = finalRenderReplica(backends, bs)
 	metrics, stats, errs := backend.Renders(ctx, bs, request, mismatchConfig, lg)
 	replies := []backend.GroupedRenderReply{{Metrics: metrics, Stats: stats, Errors: errs}}
 	recoverRoutedRenders(ctx, backends, [][]backend.Backend{bs}, []types.RenderRequest{request}, replies, mismatchConfig, lg)
@@ -119,9 +120,22 @@ func Info(cache *expirecache.Cache, TLDPrefixes []tldcache.TopLevelDomainPrefix,
 // insufficient. Not-found answers may cover unreachable backends in errorsFanIn.
 func renderErrorsFanIn(metrics []types.Metric, errs []error, nBackends int, ms *ZipperPrometheusMetrics) error {
 	if len(metrics) == 0 {
+		if rejection, ok := renderBadRequest(errs); ok {
+			return rejection
+		}
 		nBackends = len(errs)
 	}
 	return errorsFanIn(errs, nBackends, ms)
+}
+
+func renderBadRequest(errs []error) (types.ErrRenderBadRequest, bool) {
+	for _, err := range errs {
+		var rejection types.ErrRenderBadRequest
+		if errors.As(err, &rejection) {
+			return rejection, true
+		}
+	}
+	return "", false
 }
 
 // backendUnreachable recognizes transport failures before any HTTP response.

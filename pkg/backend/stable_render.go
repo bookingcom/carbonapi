@@ -28,15 +28,15 @@ type GroupedRenderReply struct {
 // repeated queries use the same backend response-cache keys.
 func RendersGrouped(ctx context.Context, choices [][]Backend, requests []types.RenderRequest,
 	mismatch cfg.RenderReplicaMismatchConfig, lg *zap.Logger) []GroupedRenderReply {
-	ctx, cancel := renderAttemptContext(ctx)
-	defer cancel()
 	type group struct {
 		backend Backend
 		calls   []renderDispatch
 	}
 	groups := make(map[*requestQueue[*renderReq]]*group)
 	fetches := make([]renderFetch, len(requests))
+	finalReplicas := true
 	for i, request := range requests {
+		finalReplicas = finalReplicas && (len(choices[i]) == 0 || len(choices[i]) == 1 && request.FinalReplica)
 		var membership []int
 		fetches[i].request = request
 		fetches[i].groups, membership = newRenderGroups(choices[i])
@@ -50,15 +50,17 @@ func RendersGrouped(ctx context.Context, choices [][]Backend, requests []types.R
 			g.calls = append(g.calls, renderDispatch{request, replicas.results, replicas.errors})
 		}
 	}
+	renderCtx, retryCtx, cancel := renderAttemptContexts(ctx, finalReplicas)
+	defer cancel()
 	for _, g := range groups {
-		g.backend.sendRenderGroup(ctx, g.calls)
+		g.backend.sendRenderGroup(renderCtx, g.calls)
 	}
 	// One fan-in covers every target, so the slow replica grace of each runs
 	// from when its other groups answered, not after the previous target.
 	collectRenderFetches(fetches, lg)
 	// One backoff schedule covers every target, so a restarting store delays
 	// the request once rather than once per target.
-	retryUnreachable(ctx, fetches, lg)
+	retryUnreachable(retryCtx, fetches, lg)
 	replies := make([]GroupedRenderReply, len(requests))
 	for i := range fetches {
 		if len(choices[i]) == 0 {

@@ -12,13 +12,14 @@ import (
 )
 
 type renderResult struct {
-	body      []byte
-	status    int
-	message   string
-	logLevel  zapcore.Level
-	partial   bool
-	fromCache bool
-	details   carbonapipb.AccessLogDetails
+	body            []byte
+	status          int
+	message         string
+	logLevel        zapcore.Level
+	partial         bool
+	fromCache       bool
+	storeBadRequest bool
+	details         carbonapipb.AccessLogDetails
 }
 
 func (r renderResult) applyLog(log *carbonapipb.AccessLogDetails, leader bool) {
