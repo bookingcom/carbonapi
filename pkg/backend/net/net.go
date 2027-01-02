@@ -402,6 +402,9 @@ func (b NetBackend) do(req *http.Request, request string) (string, respBody, err
 	var body respBody
 	if resp.Body != nil {
 		defer resp.Body.Close()
+		if request == "render" && resp.StatusCode == http.StatusBadRequest {
+			return "", respBody{}, b.renderBadRequest(resp)
+		}
 		var bodyErr error
 		if body, bodyErr = readBody(resp); bodyErr != nil {
 			if b.responsesCount != nil {

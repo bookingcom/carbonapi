@@ -3,12 +3,14 @@ package carbonapi
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/bookingcom/carbonapi/pkg/backend"
 	"github.com/bookingcom/carbonapi/pkg/carbonapipb"
+	"github.com/bookingcom/carbonapi/pkg/cfg"
 	exprtypes "github.com/bookingcom/carbonapi/pkg/expr/types"
 	"github.com/bookingcom/carbonapi/pkg/tldcache"
 	"github.com/bookingcom/carbonapi/pkg/types"
@@ -34,13 +36,13 @@ func sendGroupedRenderRequests(app *App, ctx context.Context, paths []string, fr
 		}
 		filtered, pathCache := backend.Filter(bs, requests[i].Targets)
 		requests[i].PathCacheFiltered = pathCache
+		requests[i].FinalReplica = finalRenderAttempt(app.Backends, filtered)
 		if pathCache {
 			app.ZipperMetrics.PathCacheFilteredRequests.Inc()
 		}
 		choices[i] = filtered
 	}
-	replies := backend.RendersGrouped(ctx, choices, requests, app.ZipperConfig.RenderReplicaMismatchConfig, lg)
-	recoverRoutedRenders(ctx, app.Backends, choices, requests, replies, app.ZipperConfig.RenderReplicaMismatchConfig, lg)
+	replies := renderRoutedGroups(ctx, app.Backends, choices, requests, app.ZipperConfig.RenderReplicaMismatchConfig, lg)
 	for i, reply := range replies {
 		app.ms.UpstreamDuration.WithLabelValues("render").Observe(time.Since(started).Seconds())
 		if responses[i].error != nil {
@@ -60,4 +62,41 @@ func sendGroupedRenderRequests(app *App, ctx context.Context, paths []string, fr
 		}
 	}
 	return responses
+}
+
+func renderRoutedGroups(ctx context.Context, all []backend.Backend, choices [][]backend.Backend,
+	requests []types.RenderRequest, mismatch cfg.RenderReplicaMismatchConfig, lg *zap.Logger) []backend.GroupedRenderReply {
+	var hasFinal, hasCapped bool
+	for i, stores := range choices {
+		hasFinal = hasFinal || len(stores) != 0 && requests[i].FinalReplica
+		hasCapped = hasCapped || len(stores) != 0 && !requests[i].FinalReplica
+	}
+	var finishing chan []backend.GroupedRenderReply
+	if _, hasDeadline := ctx.Deadline(); hasDeadline && hasFinal && hasCapped {
+		// Final fetches can run to the caller deadline while the other fetches
+		// keep enough time for rediscovery.
+		choices = slices.Clone(choices)
+		finalChoices := make([][]backend.Backend, len(choices))
+		for i, request := range requests {
+			if request.FinalReplica {
+				finalChoices[i], choices[i] = choices[i], nil
+			}
+		}
+		finishing = make(chan []backend.GroupedRenderReply, 1)
+		go func() {
+			finishing <- backend.RendersGrouped(ctx, finalChoices, requests, mismatch, lg)
+		}()
+	}
+	replies := backend.RendersGrouped(ctx, choices, requests, mismatch, lg)
+	if hasCapped {
+		recoverRoutedRenders(ctx, all, choices, requests, replies, mismatch, lg)
+	}
+	if finishing != nil {
+		for i, reply := range <-finishing {
+			if requests[i].FinalReplica {
+				replies[i] = reply
+			}
+		}
+	}
+	return replies
 }

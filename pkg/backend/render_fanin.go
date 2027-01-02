@@ -111,9 +111,9 @@ func collectRenderGroups(f *renderFetch) {
 }
 
 // renderGroupErrors returns the errors that still decide the fetch: an
-// answered group's errors become not-found, and so do temporary availability failures of
-// a group whose cluster's other replica groups all answered not-found
-// (clusterNotFound). Every other error is returned as the backend reported it.
+// answered group's errors become not-found, except for query rejections. So do
+// temporary availability failures of a group whose cluster's other replica
+// groups all answered not-found (clusterNotFound).
 func renderGroupErrors(groups []renderGroup) []error {
 	var errs []error
 	for gi := range groups {
@@ -121,7 +121,9 @@ func renderGroupErrors(groups []renderGroup) []error {
 		notFound := !g.unrecovered()
 		unavailableNotFound := !notFound && clusterNotFound(groups, gi)
 		for _, err := range g.errs {
+			var badRequest types.ErrRenderBadRequest
 			switch {
+			case errors.As(err, &badRequest):
 			case notFound, unavailableNotFound && ReplicaUnavailable(err):
 				err = types.ErrMetricsNotFound
 			default:

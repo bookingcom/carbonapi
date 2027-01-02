@@ -17,21 +17,21 @@ import (
 // the number of mismatched metrics reported in log for each render request.
 func Renders(ctx context.Context, backends []Backend, request types.RenderRequest,
 	replicaMismatchConfig cfg.RenderReplicaMismatchConfig, lg *zap.Logger) ([]types.Metric, types.MetricRenderStats, []error) {
-	ctx, cancel := renderAttemptContext(ctx)
-	defer cancel()
 	if len(backends) == 0 {
 		return nil, types.MetricRenderStats{}, nil
 	}
 
+	renderCtx, retryCtx, cancel := renderAttemptContexts(ctx, request.FinalReplica)
+	defer cancel()
 	groups, membership := newRenderGroups(backends)
 	for i, backend := range backends {
 		g := groups[membership[i]]
-		backend.SendRender(ctx, request, g.results, g.errors)
+		backend.SendRender(renderCtx, request, g.results, g.errors)
 	}
 
 	fetches := []renderFetch{{request: request, groups: groups}}
 	collectRenderFetches(fetches, lg)
-	retryUnreachable(ctx, fetches, lg)
+	retryUnreachable(retryCtx, fetches, lg)
 	metrics, stats := types.MergeMetrics(fetches[0].messages, replicaMismatchConfig, lg)
 	return metrics, stats, renderGroupErrors(groups)
 }
